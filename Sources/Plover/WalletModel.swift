@@ -4,6 +4,13 @@ import WalletKit
 import LocalAuthentication
 
 enum Screen { case welcome, create, recover, backup, wallet, locked }
+// Only fixed messages can appear while the wallet is locked.
+enum LockedFailure: String {
+    case authentication = "Mac authentication didn’t complete. Try again or enter your wallet password."
+    case scanner = "The scanner is still busy. Your wallet remains locked. Try again after the next batch."
+    case password = "The wallet password wasn’t accepted. Your wallet remains locked."
+}
+
 enum Page: String, CaseIterable {
     case overview = "Overview", send = "Send", receive = "Receive", contacts = "Contacts"
     case coins = "Outputs", sign = "Offline signing", tools = "Proofs", settings = "Settings"
@@ -67,6 +74,15 @@ enum Enrollment {
     @Published var networkSheet = false
     @Published private(set) var savedPassword = false
     @Published private(set) var resuming = false
+    @Published private(set) var canCancelResume = false
+    private var automaticScanActive = false
+    private var savedScanHeight: UInt64 = 0
+    private var lastCheckpoint = ContinuousClock.now
+
+    // These are the only diagnostics visible on the lock screen. Read them
+    // on the UI timeline even when a height request is waiting behind Tor.
+    var batchPending: Bool { (lockedRPC ?? rpc)?.awaitingBatch ?? false }
+    var lastBatchActivity: TimeInterval? { (lockedRPC ?? rpc)?.lastBatchActivity }
     @Published private(set) var backgroundPrepared = false
     @AppStorage("syncWhenLocked") var syncWhenLocked = true
     @AppStorage("idleMinutes") var idleMinutes = 5
@@ -99,6 +115,10 @@ enum Enrollment {
     var selectedAccount: WalletAccount? { accounts.first { $0.id == account } }
     var canSpend: Bool { screen == .wallet && !watchOnly && route != .offline && lastScan != nil && !syncError }
     var hasSession: Bool { backend != nil || shutdown != nil || context != nil || busy }
+    var alertMessage: String {
+        guard screen == .locked else { return failure ?? "" }
+        return failure.flatMap(LockedFailure.init(rawValue:))?.rawValue ?? "The wallet is still locked. Try again."
+    }
 
     func errorText(_ error: Error) -> String {
         switch error {
@@ -125,7 +145,7 @@ enum Enrollment {
         if item == keychain { savedPassword = false }
     }
 
-    func unlockFromKeychain() {
+    func unlockFromKeychain(startLocked: Bool = false) {
         guard savedPassword, !busy, !hasSession, screen == .welcome else { return }
         let item = keychain
         let session = sessionID
@@ -142,7 +162,7 @@ enum Enrollment {
                 busy = false
                 progress = ""
                 guard item == keychain, connection == route, screen == .welcome else { return }
-                open(name, password: password)
+                open(name, password: password, startLocked: startLocked)
             } catch {
                 guard session == sessionID else { return }
                 busy = false
@@ -181,8 +201,13 @@ enum Enrollment {
         if !names.contains(name) { name = names.first ?? "" }
     }
 
-    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil, remember: Bool = false) {
+    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil,
+              remember: Bool = false, startLocked: Bool = false) {
         guard !busy, !hasSession else { return }
+        if startLocked && (enrollment != nil || route == .offline || !syncWhenLocked) {
+            failure = "Choose an online connection and enable Keep syncing while locked first."
+            return
+        }
         do { try vault.validate(wallet, chain: chain, creating: enrollment != nil) }
         catch { failure = errorText(error); return }
         let scope = enrollment == nil ? vault : Vault(root: vault.root.appendingPathComponent("Enroll-\(UUID())"))
@@ -264,7 +289,16 @@ enum Enrollment {
                     name = wallet
                     connectedOnion = chosen
                     initialNodeHeight = initialHeight
-                    try await reload(client)
+                    if startLocked {
+                        // Don't request balances, addresses or history on the
+                        // way to the lock screen. Start the scan only after the
+                        // wallet has confirmed it dropped spending authority.
+                        height = try await client.height()
+                        scanProgress = ScanProgress(estimatedHead: chain.estimatedHead())
+                        scanProgress.observe(scanned: height, head: initialHeight)
+                    } else {
+                        try await reload(client)
+                    }
                     try Task.checkCancellation()
                     if active != .offline && !watchOnly && syncWhenLocked {
                         // Configure once while we have the verified password. Never
@@ -280,6 +314,11 @@ enum Enrollment {
                             toast("View-only sync unavailable. Locking will close this wallet.")
                         }
                     }
+                    if startLocked && (watchOnly || !backgroundPrepared || !syncWhenLocked) {
+                        lock()
+                        failure = "This wallet couldn’t start view-only sync. The wallet was closed."
+                        return
+                    }
                     if remember {
                         do {
                             try await keychain.remember(password)
@@ -287,10 +326,19 @@ enum Enrollment {
                             savedPassword = true
                         } catch {
                             try Task.checkCancellation()
+                            if startLocked {
+                                lock()
+                                failure = "Couldn’t save the password to Keychain. The wallet was closed."
+                                return
+                            }
                             failure = "Wallet unlocked, but the password couldn’t be saved to Keychain. Keep your wallet password."
                         }
                     }
                     skipOnNextConnection = nil
+                    if startLocked {
+                        beginLockedSync(client)
+                        return
+                    }
                     hidden = concealOnOpen
                     screen = .wallet
                     startTimer()
@@ -314,6 +362,7 @@ enum Enrollment {
     private func clearSessionUI() {
         sessionID = UUID()
         resuming = false
+        canCancelResume = false
         notification?.cancel()
         notice = nil
         context?.invalidate()
@@ -349,6 +398,9 @@ enum Enrollment {
         backend = nil
         connectedOnion = nil
         initialNodeHeight = nil
+        automaticScanActive = false
+        savedScanHeight = 0
+        lastCheckpoint = .now
         manualOnion = nil
         rpc?.invalidate()
         lockedRPC?.invalidate()
@@ -375,11 +427,18 @@ enum Enrollment {
     /// Any ambiguous transition goes through the normal process shutdown.
     func lockForPrivacy() {
         if screen == .locked {
-            if resuming { lock() }
+            // A repeated system lock must cancel a queued unlock, but the
+            // scanner is already view-only until the password RPC begins.
+            if canCancelResume { cancelResume() }
+            else if resuming { lock() }
             return
         }
         guard screen == .wallet, syncWhenLocked, !busy, backgroundPrepared,
               !watchOnly, route != .offline, let client = rpc else { lock(); return }
+        beginLockedSync(client)
+    }
+
+    private func beginLockedSync(_ client: WalletRPC) {
         let previousScan = lastScan
         clearSessionUI()
         lastScan = previousScan
@@ -392,11 +451,12 @@ enum Enrollment {
         work = Task {
             do {
                 try await client.startBackgroundSync()
-                try await client.autoRefresh(true, period: 12)
                 guard session == sessionID else { return }
+                // Monero keeps its existing automatic refresh timer through
+                // this transition. Resetting it queues behind the next batch.
                 progress = ""
                 busy = false
-                monitorBackground(client)
+                monitorBackground(client, enable: !automaticScanActive)
             } catch {
                 guard session == sessionID else { return }
                 lock()
@@ -405,35 +465,71 @@ enum Enrollment {
         }
     }
 
-    private func monitorBackground(_ client: WalletRPC) {
+    private func monitorBackground(_ client: WalletRPC, enable: Bool) {
         let session = sessionID
+        syncing = scanProgress.remaining != 0
         ticker = Task {
-            var savedHeight = height
-            var checkpoint = Date()
-            do {
-                while !Task.isCancelled {
+            var needsTimer = enable
+            while !Task.isCancelled {
+                do {
                     guard let backend, await backend.isRunning else { throw EngineError.engine }
+                    try Task.checkCancellation()
+                    if needsTimer {
+                        try await client.autoRefresh(true, period: 12)
+                        try Task.checkCancellation()
+                        automaticScanActive = true
+                        needsTimer = false
+                    }
                     let next = try await client.height()
                     try Task.checkCancellation()
                     guard session == sessionID else { return }
-                    let head = client.reportedNodeHeight ?? initialNodeHeight
+                    observeBatch(next, after: height, from: client)
                     if height != next { lastScan = Date() }
                     height = next
-                    scanProgress.observe(scanned: next, head: head)
+                    syncError = false
                     syncing = scanProgress.remaining != 0
-                    if next != savedHeight, Date().timeIntervalSince(checkpoint) >= 30 {
-                        try await client.store()
-                        savedHeight = next
-                        checkpoint = Date()
-                    }
-                    try await Task.sleep(for: .seconds(3))
+                    try await checkpointScan(client, at: next)
+                } catch WalletRPCError.connection {
+                    // A single local RPC timeout is not evidence the scanner
+                    // stopped. The server handles RPCs only between batches.
+                    guard !Task.isCancelled, session == sessionID else { return }
+                    syncError = true
+                    syncing = true
+                } catch {
+                    guard !Task.isCancelled, session == sessionID else { return }
+                    lock()
+                    toast("Background sync stopped. Wallet closed.")
+                    return
                 }
-            } catch {
-                guard !Task.isCancelled, session == sessionID else { return }
-                lock()
-                toast("Background sync stopped. Wallet closed.")
+                try? await Task.sleep(for: .seconds(3))
             }
         }
+    }
+
+    private func observeBatch(_ next: UInt64, after previous: UInt64, from client: WalletRPC) {
+        let reported = client.reportedNodeHeight
+        if previous <= 1 && next > 10_000 && reported != nil {
+            // The jump to a restore birthday isn't measured scanning work.
+            scanProgress = ScanProgress()
+        }
+        scanProgress.observe(scanned: next, head: reported ?? initialNodeHeight)
+    }
+
+    private func checkpointScan(_ client: WalletRPC, at next: UInt64) async throws {
+        guard next != savedScanHeight, lastCheckpoint.duration(to: .now) >= .seconds(30) else { return }
+        try await client.store()
+        try Task.checkCancellation()
+        savedScanHeight = next
+        lastCheckpoint = .now
+    }
+
+    func cancelResume() {
+        guard screen == .locked, canCancelResume else { return }
+        context?.invalidate()
+        work?.cancel()
+        // Only the task which owns this operation restores the timer. Keep the
+        // cancellation gate set until it exits, including on repeated locks.
+        progress = "Keeping wallet locked…"
     }
 
     func resume(password: String) {
@@ -444,50 +540,76 @@ enum Enrollment {
     func resumeFromKeychain() {
         guard savedPassword else { return }
         let item = keychain
-        resume {
+        resume(usingKeychain: true) {
             try await item.password {
                 try await self.authenticate("Resume your Plover wallet with the saved password")
             }
         }
     }
 
-    private func resume(using credential: @escaping @MainActor () async throws -> String) {
+    private func resume(usingKeychain: Bool = false, using credential: @escaping @MainActor () async throws -> String) {
         guard screen == .locked, !busy, let client = lockedRPC else { return }
         let session = sessionID
         busy = true
         resuming = true
-        progress = "Unlocking wallet…"
+        canCancelResume = true
+        progress = usingKeychain ? "Waiting for Mac authentication…" : "Finishing the current batch…"
         failure = nil
         work = Task {
             defer {
                 if session == sessionID {
                     busy = false
                     resuming = false
+                    canCancelResume = false
                     progress = ""
                 }
             }
             let password: String
             do {
+                try Task.checkCancellation()
                 password = try await credential()
                 try Task.checkCancellation()
             } catch {
-                if session == sessionID && !(error is CancellationError) { failure = errorText(error) }
+                if session == sessionID && !Task.isCancelled && !(error is CancellationError) {
+                    failure = LockedFailure.authentication.rawValue
+                }
                 return
             }
             guard session == sessionID else { return }
             ticker?.cancel()
+            progress = "Finishing the current batch…"
+            // Pause at a safe boundary *before* submitting a credential to
+            // wallet2. No second download can race password verification,
+            // the view-only cache merge or the reads to rebuild the UI.
+            automaticScanActive = false
+            do {
+                try await client.autoRefresh(false, timeout: 360)
+                try Task.checkCancellation()
+            } catch {
+                guard session == sessionID else { return }
+                // Even if the pause reached the server, the spend key is
+                // still absent. Restore scanning after cancellation/timeout.
+                monitorBackground(client, enable: true)
+                if !Task.isCancelled {
+                    failure = LockedFailure.scanner.rawValue
+                }
+                return
+            }
+            guard session == sessionID else { return }
+            canCancelResume = false
+            progress = "Checking password and applying scanned payments…"
             do {
                 do {
                     try await client.stopBackgroundSync(password: password)
                 } catch WalletRPCError.server(-22) {
                     guard session == sessionID else { return }
-                    failure = "Couldn’t unlock this wallet."
-                    monitorBackground(client)
+                    failure = LockedFailure.password.rawValue
+                    monitorBackground(client, enable: true)
                     return
                 }
-                try await client.autoRefresh(false)
                 try Task.checkCancellation()
                 guard session == sessionID else { return }
+                progress = "Loading balances…"
                 rpc = client
                 lockedRPC = nil
                 try await reload(client)
@@ -495,6 +617,7 @@ enum Enrollment {
                 guard session == sessionID else { return }
                 lastScan = nil
                 syncing = false
+                syncError = false
                 hidden = concealOnOpen
                 screen = .wallet
                 startTimer()
@@ -590,20 +713,17 @@ enum Enrollment {
                 // Checkpoint long restores, then explicitly confirm the tip.
                 if lastScan == nil {
                     try await rpc.autoRefresh(true, period: 12)
+                    try Task.checkCancellation()
+                    automaticScanActive = true
                     var previous = height
                     var unchangedSince = ContinuousClock.now
-                    var checkpoint = Date()
                     while true {
                         try await Task.sleep(for: .seconds(2))
                         let next = try await rpc.height()
                         try Task.checkCancellation()
                         // Keep the node's display-only report separate from all
                         // sync decisions. Completion still requires refresh().
-                        if previous <= 1 && next > 10_000 && rpc.reportedNodeHeight != nil {
-                            // A restore jumps over the pre-birthday chain.
-                            scanProgress = ScanProgress()
-                        }
-                        scanProgress.observe(scanned: next, head: rpc.reportedNodeHeight)
+                        observeBatch(next, after: previous, from: rpc)
                         if next == previous {
                             // A quiet sample between batches is normal on Tor.
                             // Give the automatic refresher a full 12-second period
@@ -614,11 +734,9 @@ enum Enrollment {
                         unchangedSince = .now
                         previous = next
                         height = next
-                        if Date().timeIntervalSince(checkpoint) >= 30 {
-                            try await rpc.store()
-                            checkpoint = Date()
-                        }
+                        try await checkpointScan(rpc, at: next)
                     }
+                    automaticScanActive = false
                     try await rpc.autoRefresh(false)
                 }
                 _ = try await rpc.refresh()
@@ -633,6 +751,7 @@ enum Enrollment {
                 if session == sessionID {
                     scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
                     syncError = true
+                    automaticScanActive = false
                     try? await rpc.autoRefresh(false)
                 }
             }

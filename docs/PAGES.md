@@ -1,6 +1,6 @@
 # Plover on GitHub Pages
 
-The static site in [docs](./) is staged for **v0.1.3**. Keep the repository private and Pages disabled until publication is approved. The page uses two local SVGs and a stylesheet. It has no JavaScript, forms, cookies set by Plover or third-party assets. GitHub will receive normal web requests from visitors once the site is published. The wallet never loads the site.
+The static site in [docs](./) is staged for **v0.1.4**. Keep the repository private and Pages disabled until publication is approved. The page uses two local SVGs and a stylesheet. It has no JavaScript, forms, cookies set by Plover or third-party assets. GitHub will receive normal web requests from visitors once the site is published. The wallet never loads the site.
 
 ## Preview
 

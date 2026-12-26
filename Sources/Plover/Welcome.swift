@@ -6,6 +6,8 @@ struct Welcome: View {
     @ViewState private var password = ""
     @FocusState private var focus: Bool
     @ViewState private var remember = false
+    @ViewState private var startLocked = false
+    private var scanOnly: Bool { startLocked && wallet.syncWhenLocked && wallet.route != .offline }
 
     var body: some View {
         GeometryReader { geo in
@@ -32,7 +34,7 @@ struct Welcome: View {
                     }
                     Spacer()
                     VStack(alignment: .leading, spacing: 11) {
-                        Text(wallet.names.isEmpty ? "Welcome to Plover" : "Unlock wallet")
+                        Text(wallet.names.isEmpty ? "Welcome to Plover" : scanOnly ? "Sync while locked" : "Unlock wallet")
                             .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
                         Text(wallet.names.isEmpty
                             ? "Create a wallet or recover one you already have. Both steps happen offline."
@@ -59,22 +61,30 @@ struct Welcome: View {
                                     Text("Sync over Tor").tag(true)
                                 }.pickerStyle(.segmented).labelsHidden()
                             }
+                            if wallet.route != .offline && wallet.syncWhenLocked {
+                                Toggle("Start sync locked", isOn: $startLocked)
+                                    .help("Start a long scan without showing the wallet. Unlock later to see payments.")
+                            }
                             if wallet.savedPassword {
                                 Button {
                                     password = ""
-                                    wallet.unlockFromKeychain()
-                                } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
+                                    wallet.unlockFromKeychain(startLocked: scanOnly)
+                                } label: {
+                                    Label(scanOnly ? "Start sync with Keychain" : "Unlock with Keychain", systemImage: "key.fill")
+                                }
                                     .buttonStyle(ActionStyle(wide: true))
                             }
                             SecureField("Wallet password", text: $password).entry().focused($focus)
                                 .onSubmit(unlock).onAppear { focus = true }
-                                .onChange(of: wallet.keychain) { _, _ in password = ""; remember = false }
+                                .onChange(of: wallet.keychain) { _, _ in password = ""; remember = false; startLocked = false }
+                                .onChange(of: wallet.route) { _, route in if route == .offline { startLocked = false } }
                             if !wallet.savedPassword {
                                 Toggle("Save password in this Mac’s Keychain", isOn: $remember)
                                     .help("Optional. Plover requests Mac authentication for each Keychain unlock. Keep your offline backup.")
                             }
                             Button(action: unlock) {
-                                Label(wallet.savedPassword ? "Unlock with password" : "Unlock", systemImage: "lock.open")
+                                Label(scanOnly ? "Start sync" : wallet.savedPassword ? "Unlock with password" : "Unlock",
+                                      systemImage: scanOnly ? "lock.shield" : "lock.open")
                             }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true)).disabled(password.isEmpty)
                         }.disabled(wallet.busy)
                         if !wallet.progress.isEmpty {
@@ -127,6 +137,7 @@ struct Welcome: View {
     }
 
     private var connectionText: String {
+        if scanOnly { return "Scan for payments in view-only mode. Unlock later to see your wallet." }
         switch wallet.route {
         case .offline: return "View saved balances without connecting to a node."
         case .automaticTor: return "Plover checks up to three nodes over Tor and picks one that reports it’s up to date."
@@ -137,7 +148,7 @@ struct Welcome: View {
 
     private func unlock() {
         guard !password.isEmpty, !wallet.busy else { return }
-        wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword)
+        wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword, startLocked: scanOnly)
         password = ""
     }
 
@@ -168,12 +179,12 @@ struct LockedWallet: View {
     var body: some View {
         HStack(spacing: 0) {
             Shore(compact: true).frame(width: 330).clipped()
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 18) {
                 Brand()
-                Spacer()
+                Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Wallet locked").font(.system(size: 32, weight: .semibold)).tracking(-0.9)
-                    Text("Background sync can scan for payments in view-only mode. Unlock to see your wallet.")
+                    Text("Plover can scan for payments while locked. Unlock to see your wallet.")
                         .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -183,13 +194,17 @@ struct LockedWallet: View {
                         Spacer()
                         Text(wallet.route.title).foregroundStyle(.secondary)
                     }
-                    if wallet.busy && !wallet.progress.isEmpty {
-                        HStack(spacing: 10) {
+                    ScanStatus()
+                    if !wallet.progress.isEmpty || wallet.canCancelResume {
+                        HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(wallet.progress).font(.callout)
+                            Text(wallet.progress).font(.callout).lineLimit(2)
+                            Spacer(minLength: 0)
+                            if wallet.canCancelResume {
+                                Button("Cancel unlock") { wallet.cancelResume() }
+                                    .controlSize(.small).fixedSize().keyboardShortcut(.cancelAction)
+                            }
                         }.frame(minHeight: 20)
-                    } else {
-                        ScanStatus()
                     }
                 }.card(16)
                 VStack(spacing: 12) {
@@ -209,7 +224,7 @@ struct LockedWallet: View {
                     }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true))
                         .disabled(password.isEmpty)
                 }.disabled(wallet.busy)
-                Spacer()
+                Spacer(minLength: 0)
                 Button("Stop sync and close wallet") {
                     password = ""
                     wallet.lock()

@@ -10,23 +10,41 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Wallet RPC exposes the local scan height but not the daemon height. Extract
-// the latter from wallet2's existing block-batch status, without another
-// network request. Do not relay any free-form text, paths or transaction data.
-// This value only informs the display, never wallet or spend decisions.
-static void report_head(const char *line) {
-    const char *batch = strstr(line, "Pulled blocks: blocks_start_height ");
-    if (!batch) return;
-    const char *digits = strstr(batch, ", node height ");
-    if (!digits) return;
-    digits += strlen(", node height ");
-    size_t length = strspn(digits, "0123456789");
-    if (!length || length > 10 || *digits == '0' || strncmp(digits + length, ", pool info ", 12)) return;
+// Read one canonical decimal field within Monero's block-number range.
+static int read_field(const char **cursor, const char *label, unsigned *number) {
+    size_t length = strlen(label);
+    if (strncmp(*cursor, label, length)) return 0;
+    const char *digits = *cursor + length;
+    size_t count = strspn(digits, "0123456789");
+    if (!count || count > 9 || (count > 1 && *digits == '0')) return 0;
+    unsigned value = 0;
+    for (size_t i = 0; i < count; ++i) value = value * 10 + (unsigned)(digits[i] - '0');
+    if (value > 500000000) return 0;
+    *number = value;
+    *cursor = digits + count;
+    return 1;
+}
+
+// Zero marks a pull starting. Only return the positive node height on receipt.
+// Never forward the wallet's start height, free-form text or transaction data.
+static void report_batch(const char *line) {
+    const char *cursor = strstr(line, "Pulling blocks: start_height ");
+    unsigned start, count, height, pool, head = 0;
+    if (cursor) {
+        if (!read_field(&cursor, "Pulling blocks: start_height ", &start)) return;
+    } else {
+        cursor = strstr(line, "Pulled blocks: blocks_start_height ");
+        if (!cursor || !read_field(&cursor, "Pulled blocks: blocks_start_height ", &start) ||
+            !read_field(&cursor, ", count ", &count) || count > 1000 ||
+            !read_field(&cursor, ", height ", &height) || height != start + count ||
+            !read_field(&cursor, ", node height ", &head) || !head ||
+            !read_field(&cursor, ", pool info ", &pool) || pool > 2) return;
+    }
+    if (*cursor && strcmp(cursor, "\r") && strcmp(cursor, "\033[0m")) return;
     char report[12];
-    memcpy(report, digits, length);
-    report[length] = '\n';
+    int length = snprintf(report, sizeof report, "%u\n", head);
     // A slow UI must never stall the wallet or delay shutdown.
-    (void)write(STDOUT_FILENO, report, length + 1);
+    if (length > 0 && (size_t)length < sizeof report) (void)write(STDOUT_FILENO, report, (size_t)length);
 }
 
 static int drain(int fd) {
@@ -37,9 +55,9 @@ static int drain(int fd) {
     if (count <= 0) return count == 0 || errno != EINTR ? -1 : 0;
     for (ssize_t i = 0; i < count; ++i) {
         if (buffer[i] == '\n') {
-            if (used < sizeof line) {
+            if (used < sizeof line && !memchr(line, 0, used)) {
                 line[used] = 0;
-                report_head(line);
+                report_batch(line);
             }
             memset_s(line, sizeof line, 0, sizeof line);
             used = 0;

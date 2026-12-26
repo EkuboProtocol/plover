@@ -74,9 +74,14 @@ public struct ScanProgress: Sendable {
         return min(Double(1).nextDown, Double(latest.height - origin) / Double(head - origin))
     }
 
+    /// An unchanged local height can include time spent downloading a batch.
+    public var secondsWithoutAdvance: TimeInterval? {
+        guard let latest, remaining != 0 else { return nil }
+        return max(latest.time, ProcessInfo.processInfo.systemUptime) - lastMovement
+    }
+
     public var stalled: Bool {
-        guard let latest, remaining != 0 else { return false }
-        return max(latest.time, ProcessInfo.processInfo.systemUptime) - lastMovement >= Self.stallInterval
+        (secondsWithoutAdvance ?? 0) >= Self.stallInterval
     }
 
     /// Estimated seconds left. Avoid speculative or unrepresentable durations.

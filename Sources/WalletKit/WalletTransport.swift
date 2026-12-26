@@ -182,18 +182,28 @@ public final class WalletRPC: Sendable {
         self.signingAllowed = signingAllowed
     }
 
-    // The guardian only writes numeric node heights. Keep bounded parser state
-    // per session, including when a line is split across pipe reads.
-    private let heights = OSAllocatedUnfairLock(initialState: (value: UInt64?.none, partial: Data()))
+    // Zero marks a pull attempt. Positive heights mark a batch response.
+    // These are display hints only, never evidence that a scan completed.
+    private let heights = OSAllocatedUnfairLock(initialState: (
+        value: UInt64?.none, partial: Data(), activity: TimeInterval?.none, awaiting: false
+    ))
     public var reportedNodeHeight: UInt64? { heights.withLock { $0.value } }
+    public var lastBatchActivity: TimeInterval? { heights.withLock { $0.activity } }
+    public var awaitingBatch: Bool { heights.withLock { $0.awaiting } }
+
     func receiveHeights(_ chunk: Data) {
         heights.withLock { state in
             for byte in chunk {
                 if byte == 10 {
-                    if state.partial.count <= 10, let height = UInt64(String(decoding: state.partial, as: UTF8.self)),
-                       height > 0 { state.value = height }
+                    if state.partial.count <= 9, state.partial.allSatisfy({ (48...57).contains($0) }),
+                       state.partial.count == 1 || state.partial.first != 48,
+                       let height = UInt64(String(decoding: state.partial, as: UTF8.self)), height <= 500_000_000 {
+                        state.activity = ProcessInfo.processInfo.systemUptime
+                        state.awaiting = height == 0
+                        if height > 0 { state.value = height }
+                    }
                     state.partial.removeAll(keepingCapacity: true)
-                } else if state.partial.count <= 10 { state.partial.append(byte) }
+                } else if state.partial.count <= 9 { state.partial.append(byte) }
             }
         }
     }

@@ -2,7 +2,7 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.3 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.4 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
@@ -23,6 +23,10 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 
 **⌘L** hides wallet details. By default, an online spending wallet keeps scanning in Monero’s view-only mode over the same connection. This keeps the private view key in memory. Choose **⇧⌘L** to stop sync and fully close the wallet. Turn off **Keep syncing while locked** in Settings for that behavior on every lock. An offline wallet, a watch-only wallet, a busy wallet or a failed transition closes fully. Sync can pause when the Mac sleeps.
 
+For a long restore, choose **Sync over Tor → Start sync locked** on the login screen. Enter the wallet password and click **Start sync**, or use Keychain. Plover switches to view-only mode before downloading the first batch, without showing balances or addresses. This option requires an online spending wallet and **Keep syncing while locked**.
+
+While unlocking, Plover waits for Monero to finish the current batch. This can take minutes over Tor. **Cancel unlock** or **Esc** keeps the wallet locked and lets the scan continue. The button disappears once Monero begins checking the password and merging payments. To see the last saved balances without waiting for a slow node, choose **Stop sync and close wallet**, then **Offline** and unlock again. The next scan may repeat work since the last save.
+
 Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
 
 ## Wallet features
@@ -40,7 +44,7 @@ Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through 
 
 **Automatic Tor selection** checks the public status of up to three randomly ordered bundled onions, one at a time, before opening the wallet. Each gets up to ten seconds. Plover uses the first responsive node that reports being synced on your network. Only that node gets wallet requests. A quick status reply does not predict sustained block download speed. Open **Connection → Tor → Manual** to use one specific onion without the preliminary checks.
 
-If the scan stalls, use **Change node…** on Overview or click the connection at the bottom of the sidebar. Select **Automatic → Try another node**, then unlock again. Plover skips the previous endpoint and resumes from the last saved checkpoint. Your Mac may repeat recent work. Large restores over Tor can be slow even on a responsive node.
+Monero reports scanned height between batches. After 45 seconds without a new height, the ETA disappears. **Loading blocks** and **Waiting for progress** can both appear during a slow download. If the height stays unchanged, use **Change node…** on Overview or click the connection at the bottom of the sidebar. Select **Automatic → Try another node**, then unlock again. Plover skips the previous endpoint and resumes from the last saved checkpoint. Your Mac may repeat recent work. Large restores over Tor can be slow even on a responsive node.
 
 The progress bar covers the current scan. The ETA uses recent scan speed and ignores the first jump over pre-restore blocks. It warms up over several height samples, disappears on stalls and can change as block sizes or Tor performance vary. During initial header download a provisional target may be shown as **estimated**. It uses the latest bundled checkpoint, the local clock and two minutes per block. The selected node’s reported head replaces this estimate as soon as available. The node can be behind or wrong. Change nodes from the connection menu if necessary. Plover does not ask another server to verify the height.
 
@@ -68,7 +72,7 @@ scripts/build.sh
 open dist/Plover.app
 ```
 
-The build stages verified Apple Silicon components in `.cache/runtime/bin`, packages only the required binaries, generates the icon from the Swift drawing and signs the nested helpers and application. Local builds use ad hoc signing unless `SIGN_IDENTITY` names a signing identity in your keychain. The build does not notarize or install anything into Applications. Run the app bundle, since a bare Swift executable lacks the bundled runtime.
+The build stages verified Apple Silicon components in `.cache/runtime/bin`, packages only the required binaries, generates the icon from the Swift drawing and signs the nested helpers and application. Local builds use ad hoc signing unless `SIGN_IDENTITY` names a signing identity in your keychain. Ad hoc builds retain the verified local Tor signature so it can load libevent. Developer ID builds sign all helpers with the hardened runtime. The build does not notarize or install anything into Applications. Run the app bundle, since a bare Swift executable lacks the bundled runtime.
 
 ### Verification
 
@@ -82,7 +86,7 @@ scripts/check-keychain.sh
 codesign --verify --deep --strict --verbose=2 dist/Plover.app
 ```
 
-The standard checks use isolated wallets and loopback sockets. The optional Keychain check adds and removes a single disposable item and simulates the authentication decision. It does not exercise a physical Touch ID sensor. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
+The standard checks use isolated wallets and loopback sockets. A local test node holds a request open across an unlock, a cancellation and another lock, then releases it so the same session can resume. The optional Keychain check adds and removes a single disposable item and simulates the authentication decision. It does not exercise a physical Touch ID sensor. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
 
 ```sh
 scripts/prepare-monero.sh --test-daemon
@@ -91,7 +95,7 @@ swift run WalletChecks --regtest
 
 The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. It also confirms that a locked wallet keeps scanning new blocks, rejects spending and invalidates previously reviewed drafts. The test daemon is never bundled.
 
-The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching after closing the first session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
+The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching after closing the first session. Use `--automatic-tor --start-locked` to check that a locked wallet scans blocks and unlocks on the same Tor session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
 ### Blood and upstream sources
 

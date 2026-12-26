@@ -103,7 +103,7 @@ struct Preferences: View {
                 }
             }
             Section("About Plover") {
-                Text("Plover 0.1.3 · Monero 0.18.5.5 · Tor 0.4.9.18")
+                Text("Plover 0.1.4 · Monero 0.18.5.5 · Tor 0.4.9.18")
                 Text("Independent open-source software. This build has not received an independent security audit. Test recovery before using a wallet.")
                     .foregroundStyle(.secondary)
                 Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.").font(.callout)

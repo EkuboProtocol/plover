@@ -134,8 +134,8 @@ extension WalletRPC {
         return result.blocksFetched
     }
 
-    public func autoRefresh(_ enabled: Bool, period: UInt32 = 60) async throws {
-        try await perform("auto_refresh", ["enable": enabled, "period": period])
+    public func autoRefresh(_ enabled: Bool, period: UInt32 = 60, timeout: Int = 120) async throws {
+        try await perform("auto_refresh", ["enable": enabled, "period": period], timeout: timeout)
     }
 
     public func rescanBlockchain() async throws {

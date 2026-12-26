@@ -45,7 +45,8 @@ enum ScanProgressTests {
         scan.observe(scanned: 1, head: 200, now: now - 70)
         scan.observe(scanned: 10, head: nil, now: now - 60)
         scan.observe(scanned: 20, head: nil, now: now - 50)
-        try require(scan.stalled && scan.eta == nil, "Stale throughput without a subsequent poll")
+        try require(scan.stalled && scan.eta == nil && (scan.secondsWithoutAdvance ?? 0) >= 50,
+                    "Stale throughput without a subsequent poll")
         scan.observe(scanned: 20, head: 220, now: now - 4)
         try require(scan.stalled, "A moving target masked a stalled wallet")
         scan.observe(scanned: 40, head: nil, now: now - 3)

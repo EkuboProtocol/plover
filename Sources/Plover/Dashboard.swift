@@ -135,20 +135,32 @@ struct ScanStatus: View {
                     Text("Saved height \(wallet.height.formatted())")
                 }.foregroundStyle(.secondary)
             } else {
-                // Re-evaluate stalled scans even when there are no updates from the wallet.
-                TimelineView(.periodic(from: .now, by: 10)) { tick in
+                // Height only advances between batches. A long Tor request
+                // alone doesn't tell us that the scan has stopped.
+                TimelineView(.periodic(from: .now, by: 5)) { tick in
+                    let pending = wallet.batchPending
+                    let active = wallet.syncing || (pending && !wallet.syncError)
+                    let elapsed = wallet.lastBatchActivity.map { max(0, ProcessInfo.processInfo.systemUptime - $0) }
+                    let slow = wallet.scanProgress.stalled || (pending && (elapsed ?? 0) >= 45)
                     if compact {
-                        scanning.frame(maxWidth: 190).help("See Overview for scan details.")
+                        scanning(pending: pending, slow: slow, elapsed: elapsed)
+                            .frame(maxWidth: 190).help("See Overview for scan details.")
                     } else {
                         VStack(spacing: 7) {
                             HStack(spacing: 12) {
-                                if wallet.syncing {
-                                    scanning
+                                if locked && wallet.resuming && !wallet.canCancelResume {
+                                    Label("Scan paused for unlock", systemImage: "pause.circle").foregroundStyle(.secondary)
+                                    Spacer()
+                                } else if locked && wallet.syncError && !pending {
+                                    Label("Retrying scanner connection", systemImage: "arrow.clockwise").foregroundStyle(.secondary)
+                                    Spacer()
+                                } else if active {
+                                    scanning(pending: pending, slow: slow, elapsed: elapsed)
                                 } else {
                                     status(at: tick.date)
                                     Spacer()
                                 }
-                                if !locked { controls }
+                                if !locked { controls(slow: slow && active) }
                             }.frame(minHeight: 20)
                             if !locked { heights }
                         }
@@ -158,8 +170,8 @@ struct ScanStatus: View {
         }.font(.callout).monospacedDigit().lineLimit(1)
     }
 
-    @ViewBuilder private var controls: some View {
-        if wallet.syncing && wallet.scanProgress.stalled && wallet.route.usesTor {
+    @ViewBuilder private func controls(slow: Bool) -> some View {
+        if slow && wallet.route.usesTor {
             Button("Change node…") { wallet.networkSheet = true }.disabled(wallet.busy)
         } else if wallet.syncError && !wallet.syncing {
             Button("Change node") { wallet.networkSheet = true }
@@ -183,11 +195,13 @@ struct ScanStatus: View {
             } else if date.timeIntervalSince(last) > 120 || (wallet.scanProgress.remaining ?? 0) > 0 {
                 Label(locked ? "Waiting for sync" : "Balances may be stale · scanned at \(stamp)", systemImage: "clock.badge.exclamationmark")
                     .foregroundStyle(.orange)
-            } else if wallet.scanProgress.head == nil {
+            } else if wallet.scanProgress.remaining == nil || wallet.scanProgress.isEstimate {
                 Label(locked ? "Node height unavailable" : "Scanned at \(stamp)", systemImage: "clock").foregroundStyle(.secondary)
+            } else if locked {
+                Label("Waiting for next update", systemImage: "clock").foregroundStyle(.secondary)
             } else {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text(locked ? "Synced with node" : "Synced with node · \(stamp)")
+                Text("Synced with node · \(stamp)")
             }
         } else {
             Label("Waiting for sync", systemImage: "clock").foregroundStyle(.secondary)
@@ -217,22 +231,27 @@ struct ScanStatus: View {
         }.foregroundStyle(.secondary)
     }
 
-    private var scanning: some View {
+    private func scanning(pending: Bool, slow: Bool, elapsed: TimeInterval?) -> some View {
         let scan = wallet.scanProgress
-        let stalled = scan.stalled
-        let finishing = scan.remaining == 0
+        let checking = scan.remaining == 0
+        let title = pending ? "Loading blocks" : slow ? "Waiting for progress" : checking ? "Checking tip" : "Scanning"
         return HStack(spacing: 9) {
-            Text(stalled ? "Scan stalled" : finishing ? "Finishing scan" : "Scanning")
-                .fontWeight(.medium).foregroundStyle(stalled ? Color.orange : Color.primary)
-            ProgressView(value: scan.fraction).progressViewStyle(.linear).controlSize(.small)
-                .tint(stalled ? .orange : .ember).accessibilityLabel("Current wallet scan")
-                .help("Progress from the start of this scan to the height reported by the selected node.")
-            if let fraction = scan.fraction {
+            Text(compact && slow && !pending ? "Waiting" : title).fontWeight(.medium)
+            ProgressView(value: checking ? nil : scan.fraction).progressViewStyle(.linear).controlSize(.small)
+                .tint(.ember).accessibilityLabel("Current wallet scan")
+                .help("Scan progress uses an estimate until the selected node reports its height.")
+            if !checking, let fraction = scan.fraction {
                 Text(fraction, format: .percent.precision(.fractionLength(1)).rounded(rule: .down))
                     .fontWeight(.medium)
             }
-            if !compact && !finishing {
-                Text(stalled ? "Waiting for progress" : estimate(scan.eta)).foregroundStyle(.secondary)
+            if !compact {
+                if slow, let seconds = elapsed ?? scan.secondsWithoutAdvance {
+                    let age = Duration.seconds(seconds).formatted(.units(
+                        allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+                    Text(pending ? "Waiting \(age)" : elapsed == nil ? age : "Last batch \(age) ago").foregroundStyle(.secondary)
+                } else if !slow && !checking {
+                    Text(estimate(scan.eta)).foregroundStyle(.secondary)
+                }
             }
         }
     }

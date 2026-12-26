@@ -33,6 +33,13 @@ identity=${SIGN_IDENTITY:--}
 timestamp=--timestamp=none
 if [[ "${SIGN_TIMESTAMP:-0}" == 1 ]]; then timestamp=--timestamp; fi
 for helper in libevent-2.1.7.dylib tor guardian monero-wallet-rpc; do
+    # An ad hoc identity has no Team ID for matching Tor to its bundled
+    # libevent. Keep the verified local Tor signature from prepare-tor.sh.
+    # A Developer ID build always signs both with hardened runtime enabled.
+    if [[ "$identity" == - && "$helper" == tor ]]; then
+        codesign --verify --strict "$resources/runtime/bin/tor"
+        continue
+    fi
     codesign --force "$timestamp" --options runtime --sign "$identity" "$resources/runtime/bin/$helper"
 done
 codesign --force "$timestamp" --options runtime --sign "$identity" "$app"

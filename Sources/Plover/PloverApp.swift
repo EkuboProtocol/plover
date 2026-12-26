@@ -45,7 +45,7 @@ struct PloverApp: App {
             }
             CommandMenu("Wallet") {
                 Button("Lock Wallet") { wallet.lockForPrivacy() }
-                    .keyboardShortcut("l").disabled(wallet.screen == .locked)
+                    .keyboardShortcut("l").disabled(wallet.screen == .locked && !wallet.canCancelResume)
                 Button("Stop Sync and Close Wallet") { wallet.lock() }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
@@ -102,7 +102,7 @@ struct PloverApp: App {
         if wallet.screen == .locked {
             // A later sleep or idle event must never complete a pending unlock.
             NotificationCenter.default.post(name: Self.clearUnlockEntry, object: nil)
-            if wallet.resuming { wallet.lock() }
+            if wallet.resuming { wallet.lockForPrivacy() }
         } else if wallet.hasSession || wallet.screen != .welcome {
             wallet.lockForPrivacy()
         } else {
@@ -168,7 +168,7 @@ struct RootView: View {
         .alert("Plover", isPresented: Binding(get: { wallet.failure != nil }, set: { if !$0 { wallet.failure = nil } })) {
             Button("OK") { wallet.failure = nil }
         } message: {
-            Text(wallet.screen == .locked ? "The wallet is still locked. Try again or stop sync and reopen the wallet." : (wallet.failure ?? ""))
+            Text(wallet.alertMessage)
         }
     }
 }

@@ -115,7 +115,10 @@ import WalletKit
         wallet.resume(password: "wrong")
         let deadline = clock.now + .seconds(10)
         while wallet.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
-        guard wallet.screen == .locked, wallet.failure != nil, !wallet.busy else { throw EngineError.engine }
+        guard wallet.screen == .locked, wallet.alertMessage == LockedFailure.password.rawValue,
+              !wallet.busy else { throw EngineError.engine }
+        wallet.failure = "private fixture"
+        guard !wallet.alertMessage.contains("private fixture") else { throw EngineError.engine }
         wallet.resume(password: password)
         try await idle()
         guard wallet.screen == .wallet, active === wallet.rpc, wallet.addresses.first?.address == primary else {
@@ -129,6 +132,48 @@ import WalletKit
         await wallet.quit()
         guard wallet.screen == .welcome, !wallet.hasSession, wallet.rpc == nil else { throw EngineError.engine }
         print("OK   Locked view-only sync, wrong password retry, resume and interrupted unlock")
+        wallet.route = .offline
+        wallet.open("Daily", password: password, startLocked: true)
+        guard wallet.screen == .welcome, !wallet.hasSession, wallet.failure != nil else { throw EngineError.route }
+        wallet.failure = nil
+        // Hold the first background request open across cancellation, an OS
+        // lock and a retry. The same wallet process must survive all three.
+        do {
+            let node = try SlowNode()
+            defer { node.stop() }
+            wallet.route = .local(node.port)
+            wallet.open("Daily", password: password, startLocked: true)
+            try await idle()
+            guard wallet.screen == .locked, wallet.backgroundPrepared, wallet.rpc == nil,
+                  wallet.balance == nil, wallet.addresses.isEmpty, wallet.transfers.isEmpty else { throw EngineError.engine }
+            let original = wallet.sessionID
+            let until = clock.now + .seconds(18)
+            while !node.received && clock.now < until { try await Task.sleep(for: .milliseconds(50)) }
+            guard wallet.screen == .locked, node.received, wallet.hasSession else { throw EngineError.route }
+            for attempt in 0...2 {
+                wallet.resume(password: password)
+                try await Task.sleep(for: .milliseconds(350))
+                guard wallet.screen == .locked, wallet.resuming, wallet.canCancelResume,
+                      !wallet.canSpend, wallet.rpc == nil else { throw EngineError.engine }
+                if attempt == 2 { break }
+                if attempt == 0 {
+                    try await render(wallet, "unlock-wait")
+                    wallet.cancelResume()
+                } else {
+                    wallet.lockForPrivacy()
+                }
+                let cancelBy = clock.now + .seconds(3)
+                try await idle()
+                guard clock.now < cancelBy, wallet.screen == .locked, wallet.hasSession,
+                      !wallet.canCancelResume, !wallet.resuming, wallet.rpc == nil else { throw EngineError.engine }
+            }
+            node.release()
+            try await idle()
+            guard wallet.screen == .wallet, original == wallet.sessionID, wallet.rpc != nil,
+                  wallet.addresses.first?.address == primary else { throw EngineError.engine }
+            await wallet.quit()
+            print("OK   Delayed node, cancellable unlock, repeated lock and same-session resume")
+        }
         wallet.route = .offline
         wallet.open("Restored", password: password, enrollment: .words(seed, "", nil))
         try await idle()
@@ -166,6 +211,7 @@ import WalletKit
         guard exported.address == offset.address else { throw WalletRPCError.badSeed }
         print("OK   One-character password, confirmation, 16-word Polyseed and offset backup recovery")
         let automatic = CommandLine.arguments.contains("--automatic-tor")
+        let startLocked = CommandLine.arguments.contains("--start-locked")
         if automatic || CommandLine.arguments.contains("--onion-restore") {
             // Exercise the actual UI model, including the offline-only restore
             // and re-open, against a second catalog node. Use a recent mainnet
@@ -175,17 +221,51 @@ import WalletKit
             wallet.open("Ephemeral", password: password, enrollment: .words(seed, "", 3_836_470))
             try await idle()
             print(automatic ? "Restored offline. Selecting a Tor node automatically." : "Restored offline. Connecting to a fixed Tor node.")
-            wallet.open("Ephemeral", password: password)
+            wallet.open("Ephemeral", password: password, startLocked: startLocked)
             let start = clock.now
             while wallet.busy, start.duration(to: clock.now) < .seconds(150) {
                 try await Task.sleep(for: .milliseconds(100))
             }
-            guard !wallet.busy, wallet.screen == .wallet else { throw EngineError.engine }
+            guard !wallet.busy, wallet.screen == (startLocked ? .locked : .wallet) else {
+                print(wallet.failure ?? wallet.notice ?? "Unexpected screen while connecting to the disposable wallet")
+                throw EngineError.engine
+            }
             guard let selected = wallet.connectedOnion, Chain.main.onions.contains(selected),
                   automatic ? wallet.scanProgress.head != nil : selected == Chain.main.onions[2] else {
                 throw EngineError.route
             }
             print("Opened wallet with Tor in \(start.duration(to: clock.now))")
+            if startLocked {
+                let session = wallet.sessionID
+                // The first download leaves the RPC thread busy. Cancel a
+                // queued unlock and require another batch while still locked.
+                while wallet.screen == .locked && !wallet.batchPending && start.duration(to: clock.now) < .seconds(240) {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                guard let started = wallet.lastBatchActivity, wallet.batchPending else { throw EngineError.route }
+                wallet.resume(password: password)
+                try await Task.sleep(for: .milliseconds(75))
+                guard wallet.canCancelResume else { throw EngineError.engine }
+                wallet.cancelResume()
+                try await idle()
+                let cancelled = ProcessInfo.processInfo.systemUptime
+                while wallet.screen == .locked && ((wallet.lastBatchActivity ?? 0) <= cancelled || wallet.height <= 3_836_470)
+                        && start.duration(to: clock.now) < .seconds(360) {
+                    try await Task.sleep(for: .milliseconds(300))
+                }
+                guard wallet.screen == .locked, wallet.height > 3_836_470, started <= cancelled,
+                      (wallet.lastBatchActivity ?? 0) > cancelled,
+                      !wallet.canSpend, wallet.rpc == nil, wallet.addresses.isEmpty else { throw EngineError.route }
+                print("OK   Observed another batch and scan progress over Tor after cancelling unlock")
+                wallet.resume(password: password)
+                let unlockLimit = clock.now + .seconds(365)
+                while wallet.busy && clock.now < unlockLimit { try await Task.sleep(for: .milliseconds(100)) }
+                guard !wallet.busy, wallet.screen == .wallet, wallet.sessionID == session,
+                      wallet.rpc?.reportedNodeHeight != nil, wallet.connectedOnion == selected else { throw EngineError.engine }
+                print("OK   Resumed without replacing the onion session")
+                await wallet.quit()
+                return
+            }
             while wallet.lastScan == nil && !wallet.syncError && start.duration(to: clock.now) < .seconds(240) {
                 try await Task.sleep(for: .milliseconds(300))
             }
