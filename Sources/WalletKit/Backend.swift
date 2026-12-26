@@ -1,0 +1,156 @@
+import Foundation
+
+/// An instance can start exactly one session. Lock revokes the RPC client and
+/// closes its supervisor pipe, even if a refresh is currently blocked on Tor.
+public actor Backend {
+    private let binaries: URL
+    private let vault: Vault
+    private var tor: TorService?
+    private var guardian: Process?
+    private var lifeline: FileHandle?
+    private var rpc: WalletRPC?
+    private var started = false
+    private var closed = false
+    private let session: URL
+
+    public init(binaries: URL, vault: Vault) {
+        self.binaries = binaries
+        self.vault = vault
+        session = vault.root.appendingPathComponent("Sessions/\(UUID().uuidString)")
+    }
+
+    public func start(chain: Chain, route: Route,
+                      progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> WalletRPC {
+        guard !started, !closed else { throw EngineError.unavailable }
+        started = true
+        do {
+            let ringDB = vault.root.appendingPathComponent("Rings")
+            let folder = vault.folder(chain)
+            let files = FileManager.default
+            for dir in [vault.root, folder, ringDB, session] {
+                try files.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let attr = try files.attributesOfItem(atPath: dir.path)
+                guard attr[.type] as? FileAttributeType == .typeDirectory,
+                      (attr[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw EngineError.files }
+                try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            }
+            var proxy: UInt16?
+            if case .tor(let node) = route {
+                guard Route.validOnion(node) else { throw EngineError.route }
+                let client = TorService(executable: binaries.appendingPathComponent("tor"),
+                                        dataDirectory: vault.root.appendingPathComponent("Tor"))
+                tor = client
+                proxy = try await client.start(progress: progress)
+            }
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            let daemon = try route.daemon(proxy: proxy)
+            let tls = try WalletTLS.make(in: session)
+            defer { tls.removeFiles() }
+            let port = try Self.availablePort()
+            let password = UUID().uuidString + UUID().uuidString
+            let process = Process()
+            process.executableURL = binaries.appendingPathComponent("guardian")
+            process.currentDirectoryURL = session
+            process.environment = ["HOME": session.path, "PATH": "/usr/bin:/bin", "LC_ALL": "C"]
+            process.arguments = ["-p", Self.profile(port: port, outgoing: daemon.outgoing),
+                                 binaries.appendingPathComponent("monero-wallet-rpc").path,
+                                 "--wallet-dir", folder.path, "--rpc-bind-ip", "127.0.0.1",
+                                 "--rpc-bind-port", String(port), "--config-file", "/dev/stdin",
+                                 "--daemon-ssl", "disabled", "--untrusted-daemon", "--no-dns",
+                                 "--no-initial-sync", "--non-interactive", "--log-file", "/dev/null",
+                                 "--max-concurrency", String(min(8, ProcessInfo.processInfo.activeProcessorCount)),
+                                 "--shared-ringdb-dir", ringDB.path] + tls.rpcArguments
+                + daemon.arguments + (chain == .stage ? ["--stagenet"] : [])
+            let input = Pipe()
+            process.standardInput = input
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            guardian = process
+            lifeline = input.fileHandleForWriting
+            try input.fileHandleForWriting.write(contentsOf: Data("rpc-login=plover:\(password)\n".utf8))
+            let client = WalletRPC(port: port, username: "plover", password: password, tls: tls, signingAllowed: route == .offline)
+            rpc = client
+            for _ in 0..<100 {
+                try Task.checkCancellation()
+                guard !closed, process.isRunning else { throw EngineError.engine }
+                if let _ = try? await client.version() {
+                    try await client.autoRefresh(false)
+                    guard !closed else { throw CancellationError() }
+                    return client
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw EngineError.engine
+        } catch {
+            await stop()
+            throw error
+        }
+    }
+
+    // Ask the kernel for a free port immediately before launch. The transport
+    // still pins the new key in case another listener binds it before us.
+    private static func availablePort() throws -> UInt16 {
+        let descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard descriptor >= 0 else { throw EngineError.engine }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        var length = socklen_t(address.sin_len)
+        let ok = withUnsafeMutablePointer(to: &address) { raw in
+            raw.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        guard ok, address.sin_port != 0 else { throw EngineError.engine }
+        return UInt16(bigEndian: address.sin_port)
+    }
+
+    public static func profile(port: UInt16, outgoing: UInt16?) -> String {
+        // Only numeric UInt16 values are interpolated. Fail closed on systems
+        // where sandbox-exec is missing or this profile cannot be applied.
+        var profile = """
+        (version 1)
+        (allow default)
+        (deny network*)
+        (allow network-bind (local ip "localhost:\(port)"))
+        (allow network-inbound (local ip "localhost:\(port)"))
+        """
+        if let outgoing { profile += "\n(allow network-outbound (remote ip \"localhost:\(outgoing)\"))" }
+        return profile
+    }
+
+    public var isRunning: Bool {
+        get async {
+            guard !closed, guardian?.isRunning == true else { return false }
+            if let tor { return await tor.isRunning }
+            return true
+        }
+    }
+
+    public func stop() async {
+        if closed { return }
+        closed = true
+        rpc?.invalidate()
+        rpc = nil
+        try? lifeline?.close()
+        lifeline = nil
+        await tor?.stop()
+        if let process = guardian {
+            // The supervisor enforces a three-second grace period from EOF.
+            // Foundation's waitUntilExit can block on a stale run-loop source
+            // even after the child exited. Never hold the lock UI on it.
+            await Task.detached {
+                for _ in 0..<85 {
+                    guard process.isRunning else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }.value
+        }
+        guardian = nil
+        try? FileManager.default.removeItem(at: session)
+    }
+}

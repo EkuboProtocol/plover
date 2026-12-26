@@ -1,0 +1,260 @@
+import Foundation
+import CryptoKit
+import CWalletTransport
+
+/// A fresh, private TLS identity for one monero-wallet-rpc process. The client pins
+/// the certificate generated here, so a different listener cannot receive a wallet
+/// password or mnemonic even if it wins a race for the loopback port.
+public struct WalletTLS: Sendable {
+    private let directory: URL
+    let certificate: String
+    let pin: String
+
+    public var rpcArguments: [String] {
+        ["--rpc-ssl", "enabled",
+         "--rpc-ssl-private-key", directory.appendingPathComponent("key.pem").path,
+         "--rpc-ssl-certificate", directory.appendingPathComponent("cert.pem").path]
+    }
+
+    public static func make(in session: URL) throws -> WalletTLS {
+        let files = FileManager.default
+        let directory = session.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        do {
+            let key = directory.appendingPathComponent("key.pem")
+            let cert = directory.appendingPathComponent("cert.pem")
+            guard files.createFile(atPath: key.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw WalletRPCError.identity
+            }
+            let config = directory.appendingPathComponent("cert.cnf")
+            try """
+            [req]
+            distinguished_name=dn
+            x509_extensions=v3
+            [dn]
+            [v3]
+            subjectAltName=IP:127.0.0.1
+            basicConstraints=CA:TRUE
+            """.write(to: config, atomically: false, encoding: .ascii)
+
+            func openssl(_ arguments: [String]) throws -> Data {
+                let helper = Process()
+                let output = Pipe()
+                helper.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+                helper.currentDirectoryURL = directory
+                helper.environment = ["HOME": directory.path, "PATH": "/usr/bin:/bin", "LC_ALL": "C"]
+                helper.arguments = arguments
+                helper.standardInput = FileHandle.nullDevice
+                helper.standardOutput = output
+                helper.standardError = FileHandle.nullDevice
+                try helper.run()
+                let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                helper.waitUntilExit()
+                guard helper.terminationStatus == 0 else { throw WalletRPCError.identity }
+                return data
+            }
+            _ = try openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+                             "-days", "1", "-subj", "/CN=127.0.0.1", "-config", config.path,
+                             "-keyout", key.path, "-out", cert.path])
+            let pem = try String(contentsOf: cert, encoding: .ascii)
+            let publicKey = try openssl(["rsa", "-in", key.path, "-pubout", "-outform", "DER"])
+            guard !publicKey.isEmpty else { throw WalletRPCError.identity }
+            let pin = "sha256//" + Data(SHA256.hash(data: publicKey)).base64EncodedString()
+            return WalletTLS(directory: directory, certificate: pem, pin: pin)
+        } catch {
+            try? files.removeItem(at: directory)
+            throw WalletRPCError.identity
+        }
+    }
+
+    /// Safe as soon as version() succeeds. The server loads its key at startup.
+    public func removeFiles() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+private final class Cancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    var cancelled: Bool { lock.withLock { flag } }
+    func cancel() { lock.withLock { flag = true } }
+}
+
+// Access to the response buffer is confined to the transport's serial queue.
+// Only the lock-protected cancellation flags are accessed from other threads.
+private final class Request: @unchecked Sendable {
+    let session: Cancellation
+    let task = Cancellation()
+    var data = Data()
+    var cancelled: Bool { session.cancelled || task.cancelled }
+
+    init(session: Cancellation) { self.session = session }
+
+    static func get(_ context: UnsafeMutableRawPointer?) -> Request {
+        Unmanaged<Request>.fromOpaque(context!).takeUnretainedValue()
+    }
+}
+
+// Rotate inside the serial transport queue, before wallet lifecycle changes.
+// No reviewed draft can cross a close, open or restore on the same RPC process.
+private final class WalletGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token = UUID()
+
+    var id: UUID { lock.withLock { token } }
+    func rotate() { lock.withLock { token = UUID() } }
+}
+
+private struct RPCEnvelope<Response: Decodable>: Decodable {
+    struct Failure: Decodable {
+        let code: Int
+        let message: String?
+    }
+    let jsonrpc: String
+    let id: String
+    let result: Response?
+    let error: Failure?
+}
+
+/// Only talks to the local wallet process. The API deliberately has no remote
+/// endpoint option. A separate wallet process owns all daemon connections.
+public final class WalletRPC: Sendable {
+    private let port: UInt16
+    private let username: String
+    private let password: String
+    private let tls: WalletTLS
+    private let queue = DispatchQueue(label: "wallet.local.rpc", qos: .userInitiated)
+    private let session = Cancellation()
+    let signingAllowed: Bool
+    private let generation = WalletGeneration()
+    var sessionID: UUID { generation.id }
+
+    public init(port: UInt16, username: String, password: String, tls: WalletTLS, signingAllowed: Bool = false) {
+        self.port = port
+        self.username = username
+        self.password = password
+        self.tls = tls
+        self.signingAllowed = signingAllowed
+    }
+
+    public func invalidate() { session.cancel() }
+
+    private func post(_ body: Data, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
+        let request = Request(session: session)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    guard !request.cancelled else { return continuation.resume(throwing: CancellationError()) }
+                    if let expected, expected != sessionID {
+                        return continuation.resume(throwing: WalletRPCError.invalidDraft)
+                    }
+                    if rotate { generation.rotate() }
+                    let success = body.withUnsafeBytes { bytes in
+                        wallet_transport_post(
+                            port, username, password, tls.pin, tls.certificate,
+                            bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, timeout,
+                            { Request.get($0).cancelled },
+                            { context, bytes, count in
+                                let request = Request.get(context)
+                                guard let bytes, count <= 64 * 1024 * 1024 - request.data.count else { return false }
+                                request.data.append(bytes, count: count)
+                                return true
+                            },
+                            Unmanaged.passUnretained(request).toOpaque()
+                        )
+                    }
+                    if request.cancelled { continuation.resume(throwing: CancellationError()) }
+                    else if success { continuation.resume(returning: request.data) }
+                    else { continuation.resume(throwing: WalletRPCError.connection) }
+                }
+            }
+        } onCancel: {
+            request.task.cancel()
+        }
+    }
+
+    func call<Response: Decodable>(_ method: String, _ params: [String: Any] = [:],
+                                   timeout: Int = 120, expected: UUID? = nil) async throws -> Response {
+        try Task.checkCancellation()
+        let id = UUID().uuidString
+        let body = try JSONSerialization.data(
+            withJSONObject: ["jsonrpc": "2.0", "id": id, "method": method, "params": params],
+            options: [.withoutEscapingSlashes]
+        )
+        let rotate = ["create_wallet", "open_wallet", "close_wallet", "generate_from_keys",
+                      "restore_deterministic_wallet", "stop_wallet"].contains(method)
+        let data = try await post(body, timeout: timeout, rotate: rotate, expected: expected)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let envelope = try? decoder.decode(RPCEnvelope<Response>.self, from: data),
+              envelope.jsonrpc == "2.0", envelope.id == id else { throw WalletRPCError.response }
+        if let failure = envelope.error {
+            // on_open_wallet replaces the specific password code with -1.
+            // Recognize only this fixed upstream string. Never display server text.
+            if method == "open_wallet", failure.code == -1,
+               failure.message == "Failed to open wallet : Invalid password." {
+                throw WalletRPCError.server(-22)
+            }
+            throw WalletRPCError.server(failure.code)
+        }
+        guard let result = envelope.result else { throw WalletRPCError.response }
+        return result
+    }
+
+    private struct Empty: Decodable {}
+    func perform(_ method: String, _ params: [String: Any] = [:],
+                 timeout: Int = 120) async throws {
+        let _: Empty = try await call(method, params, timeout: timeout)
+    }
+}
+
+/// Intentionally omit RPC error messages. Some include user input, wallet
+/// filenames, transaction details, or text supplied by the remote node.
+public enum WalletRPCError: LocalizedError, Equatable, Sendable {
+    case identity, connection, response, invalidName, invalidPassword, badSeed, keyMismatch
+    case invalidAddress, invalidURI, invalidAmount, invalidDraft, relayUnknown
+    case offlineOnly, invalidTransferFile, fingerprintMismatch
+    case server(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .identity: return "Couldn’t prepare the local wallet’s secure connection."
+        case .connection: return "The local wallet service is unavailable. Check the connection and try again."
+        case .response: return "Unexpected response from the local wallet service."
+        case .invalidName: return "Choose a wallet name without path separators or a file extension."
+        case .invalidPassword: return "Enter a nonempty password without null characters."
+        case .badSeed: return "Check the recovery words, their order and the restore height."
+        case .keyMismatch: return "Check that the primary address and private keys belong to the same wallet and network."
+        case .invalidAddress, .server(-2): return "Enter a valid Monero address for this network. Aliases are disabled."
+        case .invalidURI, .server(-11): return "This Monero payment request is invalid or contains unsupported fields."
+        case .invalidAmount, .server(-20), .server(-46): return "Enter a positive amount with up to 12 decimal places."
+        case .invalidDraft: return "This transaction is no longer available. Review a new transaction."
+        case .relayUnknown: return "The network may have received this payment. Check your history before sending again."
+        case .offlineOnly: return "Open the wallet in Offline mode to sign a file."
+        case .invalidTransferFile, .server(-39), .server(-40):
+            return "Check the file and wallet. Choose an encrypted Monero file for a single payment."
+        case .fingerprintMismatch: return "The file fingerprint does not match the offline signer."
+        case .server(-42): return "Couldn’t sign this transfer. Check the source wallet and file."
+        case .server(-3): return "The node is busy. Try again shortly."
+        case .server(-4), .server(-16): return "Couldn’t prepare the payment. Check synchronization, unlocked funds and the node."
+        case .server(-5): return "Use an integrated address for payments that need a payment ID."
+        case .server(-8): return "Check the transaction ID."
+        case .server(-9): return "Check the signature."
+        case .server(-10): return "This output has no usable key image."
+        case .server(-12), .server(-14), .server(-15): return "The selected account or address is no longer available."
+        case .server(-13): return "Open a wallet first."
+        case .server(-17), .server(-37): return "Insufficient unlocked funds to cover the payment and fee."
+        case .server(-18): return "This payment is too large for one transaction. Try a smaller amount."
+        case .server(-19): return "The node couldn’t provide enough decoys. Try another node."
+        case .server(-21): return "A wallet with this name already exists."
+        case .server(-22): return "The wallet password is incorrect."
+        case .server(-24), .server(-25): return "The requested key is missing or invalid."
+        case .server(-29): return "This operation requires a wallet with a spend key."
+        case .server(-38): return "The wallet couldn’t reach its node."
+        case .server(-43): return "This wallet does not have a deterministic recovery phrase."
+        case .server(let code): return "The local wallet couldn’t complete this operation (code \(code))."
+        }
+    }
+}

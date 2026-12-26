@@ -1,0 +1,10 @@
+Plover links Polyseed from tevador, copyright (c) 2020–2021 tevador.
+The library and its use are covered by the GNU Lesser General Public
+License version 3 (LICENSE, with the GNU GPL version 3 in COPYING).
+
+https://github.com/tevador/polyseed/tree/3ef366993258a6f1c837d4908e3e4afb2cfefff7
+
+Sources/SeedBridge/polyseed contains the upstream src and include directories
+used by Feather at 91e7a9a1aa85ff82a9ac1ac7b12501c3e116779d. To relink
+with a modified copy, replace those directories in the accompanying source
+and rebuild the application using its documented build command.

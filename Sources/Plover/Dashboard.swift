@@ -1,0 +1,332 @@
+import SwiftUI
+import WalletKit
+import UniformTypeIdentifiers
+
+struct Dashboard: View {
+    @EnvironmentObject var wallet: WalletModel
+    @ViewState private var editingAccount = false
+    @ViewState private var newAccount = false
+    @ViewState private var label = ""
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Brand().padding(.leading, 9).padding(.bottom, 17)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(wallet.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    accountMenu
+                }.padding(10).background(Color.mist, in: RoundedRectangle(cornerRadius: 11))
+                    .padding(.bottom, 13)
+                ForEach(Page.allCases, id: \.self) { page in
+                    if page == .coins { Divider().padding(.horizontal, 10).padding(.vertical, 9) }
+                    if page == .settings { Spacer(minLength: 8) }
+                    Button { wallet.page = page } label: {
+                        HStack(spacing: 11) {
+                            Image(systemName: page.symbol).frame(width: 21)
+                                .foregroundStyle(wallet.page == page ? Color.ember : Color.secondary)
+                            Text(page.rawValue).font(.system(size: 14, weight: wallet.page == page ? .semibold : .regular))
+                            Spacer()
+                        }.padding(.horizontal, 11).frame(height: 37).contentShape(Rectangle())
+                            .background(wallet.page == page ? Color.primary.opacity(0.08) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain).disabled(wallet.busy)
+                }
+                Divider().padding(.vertical, 8)
+                Button { wallet.networkSheet = true } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: wallet.route == .offline ? "wifi.slash" : "shield.lefthalf.filled")
+                            .foregroundStyle(Color.secondary).frame(width: 21)
+                        Text("\(wallet.chain.rawValue) · \(wallet.route.title)").font(.callout)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary).font(.caption2)
+                    }.padding(.horizontal, 11).frame(height: 35).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(wallet.busy)
+            }.padding(.horizontal, 14).padding(.top, 53).padding(.bottom, 19).frame(width: 221)
+                .background(Color(nsColor: .windowBackgroundColor))
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 16) {
+                    Text(wallet.page.rawValue).font(.system(size: 26, weight: .semibold)).tracking(-0.55)
+                    Spacer()
+                    if wallet.busy { ProgressView().controlSize(.small) }
+                    if wallet.watchOnly { Text("View-only").fontWeight(.medium).foregroundStyle(.orange) }
+                    Button { wallet.hidden.toggle() } label: {
+                        Image(systemName: wallet.hidden ? "eye.slash" : "eye")
+                    }.help(wallet.hidden ? "Show amounts" : "Hide amounts")
+                    Button { wallet.lock() } label: { Image(systemName: "lock") }.help("Lock wallet (⌘L)")
+                }.font(.system(size: 16)).buttonStyle(.plain)
+                    .padding(.horizontal, 32).padding(.top, 43).padding(.bottom, 21)
+                if wallet.syncError {
+                    HStack {
+                        Label("Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle")
+                        Spacer()
+                        Button("Change node") { wallet.networkSheet = true }
+                        Button("Retry") { wallet.refresh() }.disabled(wallet.syncing)
+                    }.padding(.horizontal, 30).padding(.bottom, 12).foregroundStyle(.orange)
+                }
+                Group {
+                    switch wallet.page {
+                    case .overview: Overview()
+                    case .send: SendPage()
+                    case .receive: ReceivePage()
+                    case .contacts: ContactsPage()
+                    case .coins: CoinsPage()
+                    case .tools: ToolsPage()
+                    case .settings: Preferences()
+                    case .sign: SigningPage()
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .alert(newAccount ? "Create account" : "Rename account", isPresented: $editingAccount) {
+            TextField("Account name", text: $label)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                wallet.run { rpc in
+                    if newAccount {
+                        let id = try await rpc.createAccount(label: label.trimmed)
+                        try await wallet.storeAndReload(rpc, account: id)
+                    } else {
+                        try await rpc.labelAccount(account: wallet.account, label: label.trimmed)
+                        try await wallet.storeAndReload(rpc)
+                    }
+                }
+            }.disabled(label.trimmed.isEmpty)
+        }
+    }
+
+    private var accountMenu: some View {
+        Menu {
+            ForEach(wallet.accounts) { account in
+                Button {
+                    wallet.run { try await wallet.reload($0, account: account.id) }
+                } label: {
+                    if wallet.account == account.id {
+                        Label(account.title, systemImage: "checkmark")
+                    } else { Text(account.title) }
+                }
+            }
+            Divider()
+            Button("New account…") { newAccount = true; label = ""; editingAccount = true }
+            Button("Rename account…") { newAccount = false; label = wallet.selectedAccount?.label ?? ""; editingAccount = true }
+        } label: {
+            Text(wallet.selectedAccount?.title ?? "Primary account").fontWeight(.semibold).lineLimit(1)
+        }.menuStyle(.borderlessButton).frame(maxWidth: .infinity, alignment: .leading).disabled(wallet.busy)
+    }
+}
+
+extension WalletAccount {
+    var title: String { label.isEmpty ? "Account \(id)" : label }
+}
+
+struct Overview: View {
+    @EnvironmentObject var wallet: WalletModel
+    @ViewState private var query = ""
+    @ViewState private var filter = "All"
+    @ViewState private var detail: WalletTransfer?
+    @ViewState private var exporting = false
+    @ViewState private var exportPanel: NSSavePanel?
+    var items: [WalletTransfer] {
+        wallet.transfers.filter { item in
+            let matches = filter == "All" || (filter == "Received" ? item.incoming : !item.incoming)
+            return matches && (query.isEmpty || [item.txid, item.address, item.note, item.type, wallet.amount(item.amount)]
+                .contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+    var body: some View {
+        VStack(spacing: 17) {
+            balance
+            HStack {
+                if wallet.route == .offline {
+                    Label("Offline · showing saved balances", systemImage: "wifi.slash")
+                } else if wallet.syncing {
+                    ProgressView().controlSize(.mini)
+                    Text("Scanning the chain…")
+                } else if let time = wallet.lastScan, !wallet.syncError {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Scanned at \(time.formatted(date: .omitted, time: .standard))")
+                } else {
+                    Text("Waiting for sync")
+                }
+                Spacer()
+                Text("Block \(wallet.height.formatted())").monospacedDigit()
+                if wallet.route != .offline {
+                    Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing).help("Refresh (⌘R)")
+                }
+            }.font(.callout).foregroundStyle(.secondary)
+            if wallet.watchOnly {
+                Text("A view-only balance may include spent outputs until key images are available.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 14) {
+                Text("Activity").font(.title2.weight(.semibold))
+                Spacer()
+                TextField("Search activity", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 178)
+                Picker("Direction", selection: $filter) {
+                    ForEach(["All", "Received", "Sent"], id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().fixedSize()
+                Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
+                    .help("Export filtered activity as CSV").disabled(items.isEmpty)
+            }.padding(.top, 7)
+            Divider()
+            if items.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "tray").font(.system(size: 29, weight: .light)).foregroundStyle(.secondary)
+                    Text(wallet.transfers.isEmpty ? "No transactions yet" : "No matches").font(.headline)
+                    Text(wallet.transfers.isEmpty ? "Incoming and outgoing payments will appear here." : "Try a different search or filter.")
+                        .foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            Button { detail = item } label: { TransferRow(item: item) }.buttonStyle(.plain)
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 32).padding(.bottom, 23)
+        .onDisappear { exportPanel?.cancel(nil) }
+        .sheet(item: $detail) { item in TransferDetail(item: item).environmentObject(wallet) }
+        .alert("Export unencrypted activity?", isPresented: $exporting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Choose location…") { export() }
+        } message: { Text("The CSV includes exact amounts, times and transaction IDs, even when amounts are hidden. Store it privately.") }
+    }
+
+    var balance: some View {
+        ZStack(alignment: .leading) {
+            Color.ink
+            HStack(spacing: 0) {
+                Spacer()
+                Shore(compact: true).frame(width: 330)
+                    .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .leading, endPoint: .trailing))
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Available balance").font(.system(size: 14, weight: .medium)).opacity(0.78)
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Text(wallet.amount(wallet.balance?.unlockedBalance ?? 0))
+                        .font(.system(size: 40, weight: .medium, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.48).monospacedDigit()
+                    Text("XMR").font(.title3.bold()).opacity(0.76)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 165)
+                if let b = wallet.balance, b.unlockedBalance < b.balance {
+                    Text("\(wallet.amount(b.balance - b.unlockedBalance)) XMR locked · \(b.blocksToUnlock) blocks")
+                        .font(.caption)
+                }
+                HStack(spacing: 10) {
+                    Button { wallet.page = .send } label: { Label("Send", systemImage: "arrow.up.right") }
+                        .buttonStyle(ActionStyle())
+                    Button { wallet.page = .receive } label: { Label("Receive", systemImage: "arrow.down.left") }
+                        .buttonStyle(ActionStyle(prominent: false))
+                }.padding(.top, 5)
+            }.foregroundStyle(.white).padding(.horizontal, 25).environment(\.colorScheme, .dark)
+        }.frame(height: 201).clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    func export() {
+        guard let window = NSApp.keyWindow else { return }
+        let panel = NSSavePanel()
+        exportPanel = panel
+        let session = wallet.sessionID
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "Activity.csv"
+        panel.beginSheetModal(for: window) { response in
+            exportPanel = nil
+            guard session == wallet.sessionID, response == .OK, let url = panel.url else { return }
+            writeActivity(to: url)
+        }
+    }
+
+    private func writeActivity(to url: URL) {
+        var csv = "unix_time,type,amount_xmr,fee_xmr,block,txid\n"
+        for t in items {
+            let kind = ["in","out","pending","failed","pool","block"].contains(t.type) ? t.type : "other"
+            let hash = t.txid.filter(\.isHexDigit)
+            csv += "\(t.timestamp),\(kind),\(XMR.format(t.amount)),\(XMR.format(t.fee)),\(t.height),\(hash)\n"
+        }
+        do {
+            let folder = try url.deletingLastPathComponent().resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey])
+            guard url.isFileURL, folder.volumeIsLocal == true, folder.isUbiquitousItem != true else { throw EngineError.files }
+            try Data(csv.utf8).write(to: url, options: .withoutOverwriting)
+        } catch { wallet.failure = "Choose a new CSV filename in a local folder outside iCloud." }
+    }
+}
+
+extension WalletTransfer {
+    var incoming: Bool { ["in", "pool", "block"].contains(type) }
+    var title: String {
+        if doubleSpendSeen { return "Conflicting payment" }
+        switch type {
+        case "pool": return "Incoming · unconfirmed"
+        case "pending": return "Sent · pending"
+        case "failed": return "Failed"
+        default: return incoming ? "Received" : "Sent"
+        }
+    }
+    var date: String {
+        Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+struct TransferRow: View {
+    @EnvironmentObject var wallet: WalletModel
+    let item: WalletTransfer
+    var body: some View {
+        HStack(spacing: 13) {
+            Image(systemName: item.incoming ? "arrow.down.left" : "arrow.up.right")
+                .foregroundStyle(item.incoming ? Color.green : Color.primary)
+                .frame(width: 35, height: 35).background(Color.mist, in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.note.isEmpty ? item.title : item.note).fontWeight(.medium).lineLimit(1)
+                Text(item.note.isEmpty ? item.date : "\(item.title) · \(item.date)").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text("\(item.incoming ? "+" : "−")\(wallet.amount(item.amount)) XMR")
+                .font(.body.monospacedDigit().weight(.medium))
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }.padding(.vertical, 13).contentShape(Rectangle())
+    }
+}
+
+struct TransferDetail: View {
+    @EnvironmentObject var wallet: WalletModel
+    @Environment(\.dismiss) var dismiss
+    let item: WalletTransfer
+    @ViewState private var note = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(item.title).font(.title.bold())
+            Text("\(wallet.amount(item.amount)) XMR").font(.title2.monospacedDigit())
+            LabeledContent("Date", value: item.date)
+            LabeledContent("Confirmations", value: "\(item.confirmations)")
+            LabeledContent("Fee", value: wallet.amount(item.fee) + " XMR")
+            LabeledContent("Block", value: String(item.height))
+            Field("Transaction ID") { HStack { Text(item.txid).font(.body.monospaced()); CopyButton(value: item.txid) } }
+            ScrollView {
+                VStack(alignment: .leading) {
+                    ForEach(item.destinations.indices, id: \.self) { i in
+                        let d = item.destinations[i]
+                        Field("\(wallet.amount(d.amount)) XMR") {
+                            HStack { Text(d.address).font(.callout.monospaced()); CopyButton(value: d.address) }
+                        }
+                    }
+                }
+            }.frame(height: item.destinations.isEmpty ? 0 : 108)
+            TextField("Private note", text: $note).entry()
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save note") {
+                    wallet.run { rpc in
+                        try await rpc.setNote(txid: item.txid, note: note)
+                        try await wallet.storeAndReload(rpc)
+                        dismiss()
+                    }
+                }.disabled(note == item.note || wallet.busy)
+            }
+        }.frame(width: 495).padding(28).onAppear { note = item.note }.disableWritingTools()
+    }
+}

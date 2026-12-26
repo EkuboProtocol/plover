@@ -1,0 +1,4 @@
+
+# Keep vendored source and upstream notices byte-for-byte intact.
+Sources/SeedBridge/polyseed/** -whitespace
+ThirdParty/** -whitespace

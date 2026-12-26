@@ -1,0 +1,376 @@
+import AppKit
+import SwiftUI
+import WalletKit
+import LocalAuthentication
+
+enum Screen { case welcome, create, recover, backup, wallet }
+enum Page: String, CaseIterable {
+    case overview = "Overview", send = "Send", receive = "Receive", contacts = "Contacts"
+    case coins = "Outputs", sign = "Offline signing", tools = "Proofs", settings = "Settings"
+    var symbol: String {
+        switch self {
+        case .overview: return "rectangle.grid.2x2"
+        case .send: return "arrow.up.right"
+        case .receive: return "arrow.down.left"
+        case .contacts: return "person.crop.rectangle.stack"
+        case .coins: return "square.stack.3d.up"
+        case .sign: return "doc.badge.gearshape"
+        case .tools: return "signature"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+enum Enrollment {
+    case new
+    case words(String, String, UInt64?)
+    case keys(String, String, String, UInt64)
+}
+
+@MainActor final class WalletModel: ObservableObject {
+    @Published var screen: Screen = .welcome
+    @Published var page: Page = .overview
+    @Published var chain: Chain = .main
+    @Published var route: Route = .tor(Chain.main.onions[0])
+    @Published var name = ""
+    @Published var failure: String?
+    @Published var busy = false
+    @Published var progress = ""
+    @Published var notice: String?
+    @Published var hidden = false
+    @Published var syncing = false
+    @Published var lastScan: Date?
+    @Published var syncError = false
+    @Published var backup = ""
+    @Published var account: UInt32 = 0
+    @Published var accounts = [WalletAccount]()
+    @Published var addresses = [WalletAddress]()
+    @Published var contacts = [WalletContact]()
+    @Published var transfers = [WalletTransfer]()
+    @Published var outputs = [WalletOutput]()
+    @Published var balance: WalletBalance?
+    @Published var height: UInt64 = 0
+    @Published var watchOnly = false
+    @Published var pendingRecipient = ""
+    @Published var sessionID = UUID()
+    @Published var networkSheet = false
+    @AppStorage("idleMinutes") var idleMinutes = 5
+    @AppStorage("lockOnMinimize") var lockOnMinimize = true
+    @AppStorage("concealOnOpen") var concealOnOpen = false
+    private(set) var rpc: WalletRPC?
+    private var backend: Backend?
+    private var work: Task<Void, Never>?
+    private var ticker: Task<Void, Never>?
+    private var scan: Task<Void, Never>?
+    private var shutdown: Task<Void, Never>?
+    private var notification: Task<Void, Never>?
+    private var pasteCount: Int?
+    private var context: LAContext?
+    let vault: Vault
+    let binaries: URL
+
+    init(storage: URL? = nil, runtime: URL? = nil) {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        vault = Vault(root: storage ?? support.appendingPathComponent("Plover.noindex"))
+        binaries = runtime ?? Bundle.main.resourceURL!.appendingPathComponent("runtime/bin")
+        if vault.names(.main).isEmpty && !vault.names(.stage).isEmpty { chain = .stage }
+        name = vault.names(chain).first ?? ""
+        if !name.isEmpty { route = .offline }
+    }
+
+    var names: [String] { vault.names(chain) }
+    var selectedAccount: WalletAccount? { accounts.first { $0.id == account } }
+    var canSpend: Bool { !watchOnly && route != .offline && lastScan != nil && !syncError }
+    var hasSession: Bool { backend != nil || shutdown != nil }
+
+    func errorText(_ error: Error) -> String {
+        switch error {
+        case is EngineError, is Polyseed.Failure, is WalletRPCError, is TorService.Failure:
+            return error.localizedDescription
+        case is LAError: return "Mac authentication was cancelled or unavailable."
+        default: return "This operation could not be completed. Check the app and wallet folder."
+        }
+    }
+
+    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil) {
+        guard !busy, !hasSession else { return }
+        do { try vault.validate(wallet, chain: chain, creating: enrollment != nil) }
+        catch { failure = errorText(error); return }
+        let scope = enrollment == nil ? vault : Vault(root: vault.root.appendingPathComponent("Enroll-\(UUID())"))
+        let engine = Backend(binaries: binaries, vault: scope)
+        backend = engine
+        let session = sessionID
+        let active: Route = enrollment == nil ? route : .offline
+        busy = true
+        progress = enrollment == nil ? "Unlocking wallet…" : "Preparing wallet offline…"
+        work = Task { [self] in
+            defer {
+                if enrollment != nil { try? FileManager.default.removeItem(at: scope.root) }
+            }
+            do {
+                let client = try await engine.start(chain: chain, route: active) { percent in
+                    Task { @MainActor [weak self] in
+                        if self?.sessionID == session && self?.busy == true {
+                            self?.progress = percent < 100 ? "Connecting to Tor · \(percent)%" : "Unlocking wallet…"
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                rpc = client
+                var isView = false
+                switch enrollment {
+                case .none:
+                    try await client.openWallet(name: wallet, password: password)
+                case .new:
+                    try await client.createWallet(name: wallet, password: password)
+                case .words(let phrase, let offset, let height):
+                    var restore = height ?? 0
+                    var mnemonic = phrase
+                    if phrase.split(separator: " ").count == 16 {
+                        let seed = try Polyseed.recover(phrase)
+                        mnemonic = seed.mnemonic
+                        restore = height ?? chain.restoreHeight(on: seed.birthday)
+                    }
+                    try await client.restoreWallet(name: wallet, password: password, seed: mnemonic,
+                                                   height: restore, offset: offset)
+                case .keys(let address, let view, let spend, let height):
+                    try await client.restoreKeys(name: wallet, password: password, address: address,
+                                                 viewKey: view, spendKey: spend, height: height)
+                    isView = spend.isEmpty
+                }
+                try Task.checkCancellation()
+                if let enrollment {
+                    try await client.setViewOnly(isView)
+                    try await client.store()
+                    var words: String?
+                    if case .new = enrollment { words = try await client.seed() }
+                    try await client.closeWallet()
+                    await engine.stop()
+                    try Task.checkCancellation()
+                    try vault.adopt(wallet, chain: chain, from: scope)
+                    name = wallet
+                    rpc = nil
+                    if let words {
+                        backup = words
+                        screen = .backup
+                    } else {
+                        lock()
+                        toast("Wallet restored. Unlock it to start scanning.")
+                        return
+                    }
+                } else {
+                    watchOnly = try await client.isViewOnly() ?? true
+                    try Task.checkCancellation()
+                    name = wallet
+                    try await reload(client)
+                    try Task.checkCancellation()
+                    hidden = concealOnOpen
+                    screen = .wallet
+                    startTimer()
+                }
+                busy = false
+                progress = ""
+            } catch {
+                await engine.stop()
+                guard session == sessionID else { return }
+                backend = nil
+                rpc = nil
+                busy = false
+                progress = ""
+                if !(error is CancellationError) { failure = errorText(error) }
+            }
+        }
+    }
+
+    func lock() {
+        guard shutdown == nil else { return }
+        let engine = backend
+        sessionID = UUID()
+        backend = nil
+        context?.invalidate()
+        context = nil
+        work?.cancel()
+        scan?.cancel()
+        ticker?.cancel()
+        work = nil
+        scan = nil
+        ticker = nil
+        rpc?.invalidate()
+        rpc = nil
+        clearPaste()
+        backup = ""
+        failure = nil
+        progress = ""
+        balance = nil
+        lastScan = nil
+        syncError = false
+        syncing = false
+        accounts = []
+        addresses = []
+        contacts = []
+        transfers = []
+        outputs = []
+        account = 0
+        height = 0
+        pendingRecipient = ""
+        networkSheet = false
+        screen = .welcome
+        page = .overview
+        if !names.contains(name) { name = names.first ?? "" }
+        guard let engine else { busy = false; return }
+        busy = true
+        shutdown = Task {
+            await engine.stop()
+            busy = false
+            shutdown = nil
+        }
+    }
+
+    func quit() async {
+        lock()
+        await shutdown?.value
+    }
+
+    func run(_ body: @escaping @MainActor (WalletRPC) async throws -> Void) {
+        guard !busy, let rpc else { return }
+        let session = sessionID
+        busy = true
+        work = Task {
+            defer { if sessionID == session { busy = false } }
+            do { try await body(rpc) }
+            catch is CancellationError { }
+            catch { if sessionID == session { failure = errorText(error) } }
+        }
+    }
+
+    func reload(_ client: WalletRPC, account index: UInt32? = nil, pool: Bool = false) async throws {
+        let id = index ?? account
+        let summary = try await client.accounts()
+        let total = try await client.balance(account: id)
+        var list = try await client.addresses(account: id)
+        if !list.contains(where: { $0.id > 0 && !$0.used }) {
+            _ = try await client.createAddress(account: id, label: "")
+            try await client.store()
+            list = try await client.addresses(account: id)
+        }
+        let book = try await client.addressBook()
+        var history = try await client.transfers(account: id, includePool: pool)
+        let current = try await client.height()
+        try Task.checkCancellation()
+        guard rpc === client, index != nil || account == id else { return }
+        if !pool && account == id {
+            let confirmed = Set(history.map(\.txid))
+            history += transfers.filter { $0.type == "pool" && !confirmed.contains($0.txid) }
+        }
+        if account != id { outputs = []; pendingRecipient = ""; page = .overview }
+        account = id
+        accounts = summary
+        balance = total
+        addresses = list
+        contacts = book
+        transfers = history
+        height = current
+    }
+
+    func storeAndReload(_ rpc: WalletRPC, account: UInt32? = nil) async throws {
+        try await rpc.store()
+        try await reload(rpc, account: account)
+    }
+
+    private func startTimer() {
+        ticker = Task {
+            var tick = 0
+            while !Task.isCancelled {
+                guard let backend, await backend.isRunning else {
+                    if !Task.isCancelled { lock(); failure = "Connection lost. The wallet has been locked." }
+                    break
+                }
+                if tick % 15 == 0 && !busy && !syncing { refresh() }
+                tick += 1
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func refresh() {
+        guard !syncing, !busy, route != .offline, let rpc else { return }
+        syncing = true
+        let session = sessionID
+        scan = Task {
+            defer { if session == sessionID { syncing = false } }
+            do {
+                // wallet2's automatic refresh yields between block batches.
+                // Checkpoint long restores, then explicitly confirm the tip.
+                if lastScan == nil {
+                    try await rpc.autoRefresh(true, period: 12)
+                    var previous = height
+                    var checkpoint = Date()
+                    while true {
+                        try await Task.sleep(for: .seconds(2))
+                        let next = try await rpc.height()
+                        try Task.checkCancellation()
+                        if next == previous { break }
+                        previous = next
+                        height = next
+                        if Date().timeIntervalSince(checkpoint) >= 30 {
+                            try await rpc.store()
+                            checkpoint = Date()
+                        }
+                    }
+                    try await rpc.autoRefresh(false)
+                }
+                _ = try await rpc.refresh()
+                try await rpc.store()
+                try await reload(rpc, pool: true)
+                try Task.checkCancellation()
+                syncError = false
+                lastScan = Date()
+            } catch {
+                if session == sessionID {
+                    syncError = true
+                    try? await rpc.autoRefresh(false)
+                }
+            }
+        }
+    }
+
+    func authenticate(_ reason: String) async throws {
+        let auth = LAContext()
+        context = auth
+        defer { context = nil }
+        guard try await auth.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+    }
+
+    func toast(_ text: String) {
+        notification?.cancel()
+        notice = text
+        notification = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { notice = nil }
+        }
+    }
+
+    func copy(_ text: String) {
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        board.setString(text, forType: .string)
+        board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        let counter = board.changeCount
+        pasteCount = counter
+        toast("Copied on this Mac for 60 seconds")
+        Task {
+            try? await Task.sleep(for: .seconds(60))
+            if counter == pasteCount { clearPaste() }
+        }
+    }
+
+    private func clearPaste() {
+        if NSPasteboard.general.changeCount == pasteCount { NSPasteboard.general.clearContents() }
+        pasteCount = nil
+    }
+
+    func amount(_ value: UInt64) -> String { hidden ? "••••••" : XMR.format(value) }
+}
