@@ -3,7 +3,9 @@ import WalletKit
 
 enum ScanProgressTests {
     static func run() throws {
-        let now = ProcessInfo.processInfo.systemUptime
+        // Whole-second fixtures keep time deltas exact when a short-lived
+        // runner crosses a floating-point precision boundary during the test.
+        let now = ProcessInfo.processInfo.systemUptime.rounded(.down)
         var provisional = ScanProgress(estimatedHead: 110)
         provisional.observe(scanned: 30, head: nil)
         try require(provisional.isEstimate && provisional.remaining == 80, "Display preliminary header estimate")
