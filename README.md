@@ -2,11 +2,11 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.2 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.3 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
-* Apple silicon (arm64) and macOS 14 Sonoma or later. The binary targets 14.0. Testing has been on macOS 27.3.1 only. No Intel build.
+* Apple silicon (arm64) and macOS 14 Sonoma or later. The binary targets 14.0. Tests have run on macOS 26 in GitHub Actions and locally on macOS 27.3.1. No Intel build.
 * The installed app takes about 42 MiB. Allow additional space for wallet history, Tor state and any exports. A local blockchain is optional and needs its own storage.
 * The Mac must provide the system security frameworks, libcurl, `/usr/bin/openssl` and `/usr/bin/sandbox-exec`. If isolation cannot start, the wallet cannot unlock. No Homebrew packages or separate Tor installation are needed to run the app.
 * Sync requires internet access that permits Tor, or your own Monero node on this Mac. Setup and recovery run offline. Set up Mac authentication for sending, revealing keys and optional Keychain unlock. Touch ID is optional.
@@ -38,6 +38,10 @@ Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through 
 
 ![Plover scan display using simulated progress on a disposable wallet](docs/overview.png)
 
+**Automatic Tor selection** checks the public status of up to three randomly ordered bundled onions, one at a time, before opening the wallet. Each gets up to ten seconds. Plover uses the first responsive node that reports being synced on your network. Only that node gets wallet requests. A quick status reply does not predict sustained block download speed. Open **Connection → Tor → Manual** to use one specific onion without the preliminary checks.
+
+If the scan stalls, use **Change node…** on Overview or click the connection at the bottom of the sidebar. Select **Automatic → Try another node**, then unlock again. Plover skips the previous endpoint and resumes from the last saved checkpoint. Your Mac may repeat recent work. Large restores over Tor can be slow even on a responsive node.
+
 The progress bar covers the current scan. The ETA uses recent scan speed and ignores the first jump over pre-restore blocks. It warms up over several height samples, disappears on stalls and can change as block sizes or Tor performance vary. During initial header download a provisional target may be shown as **estimated**. It uses the latest bundled checkpoint, the local clock and two minutes per block. The selected node’s reported head replaces this estimate as soon as available. The node can be behind or wrong. Change nodes from the connection menu if necessary. Plover does not ask another server to verify the height.
 
 ### Recovery from Feather
@@ -56,7 +60,7 @@ This is an independent project. [Feather's comparison](https://docs.featherwalle
 
 ## Build on macOS
 
-Use an Apple Silicon Mac with Swift 6, Xcode Command Line Tools and Sequoia's `sq`. The deployment target is macOS 14. The development build was tested on macOS 27.3.1 with Swift 6.4.4. Older systems are unverified. Blood is optional for normal builds.
+Use an Apple Silicon Mac with Swift 6, Xcode Command Line Tools and Sequoia's `sq`. The deployment target is macOS 14. Local development used macOS 27.3.1 with Swift 6.4.4. Older systems are unverified. Blood is optional for normal builds.
 
 ```sh
 brew install sequoia-sq
@@ -73,6 +77,7 @@ scripts/prepare-runtime.sh
 swift run WalletChecks
 scripts/check-interface.sh
 python3 Tests/GuardianChecks.py
+python3 Tests/NodeInfoChecks.py
 scripts/check-keychain.sh
 codesign --verify --deep --strict --verbose=2 dist/Plover.app
 ```
@@ -86,7 +91,7 @@ swift run WalletChecks --regtest
 
 The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. It also confirms that a locked wallet keeps scanning new blocks, rejects spending and invalidates previously reviewed drafts. The test daemon is never bundled.
 
-The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
+The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching after closing the first session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
 ### Blood and upstream sources
 

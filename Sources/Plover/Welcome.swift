@@ -47,19 +47,13 @@ struct Welcome: View {
                         }.padding(.top, 8)
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
-                            Field("Wallet") {
-                                Picker("Wallet", selection: Binding(get: { wallet.name }, set: {
-                                    if wallet.name != $0 { wallet.name = $0; wallet.route = .offline }
-                                })) {
-                                    ForEach(wallet.names, id: \.self) { Text($0).tag($0) }
-                                }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity)
-                            }
+                            Field("Wallet") { walletPicker }
                             if case .local = wallet.route {
                                 Label("Your node manages its own internet connection.", systemImage: "desktopcomputer")
                                     .font(.callout).foregroundStyle(.secondary)
                             } else {
                                 Picker("Connection", selection: Binding(get: { wallet.route != .offline }, set: { sync in
-                                    wallet.route = sync ? .tor(wallet.chain.preferredOnion) : .offline
+                                    wallet.toggleTor(sync)
                                 })) {
                                     Text("Offline").tag(false)
                                     Text("Sync over Tor").tag(true)
@@ -110,10 +104,33 @@ struct Welcome: View {
         }.task(id: wallet.keychain) { await wallet.checkSavedPassword() }
     }
 
+    private var walletPicker: some View {
+        Menu {
+            Picker("Wallet", selection: Binding(get: { wallet.name }, set: { name in
+                wallet.selectWallet(name)
+            })) {
+                ForEach(wallet.names, id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 8) {
+                Text(wallet.name).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .fixedSize().accessibilityHidden(true)
+            }.entry().contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Wallet").accessibilityValue(Text(wallet.name))
+        .help(Text(wallet.name))
+    }
+
     private var connectionText: String {
         switch wallet.route {
         case .offline: return "View saved balances without connecting to a node."
-        case .tor: return "Plover will use Tor for all remote node traffic, including the first sync."
+        case .automaticTor: return "Plover checks up to three nodes over Tor and picks one that reports it’s up to date."
+        case .tor: return "Plover will sync only through your chosen Tor node."
         case .local: return "Connect only to the Monero node on this Mac."
         }
     }
@@ -217,12 +234,16 @@ struct NetworkSettings: View {
     @Environment(\.dismiss) var dismiss
     @ViewState private var method = 0
     @ViewState private var chain = Chain.main
+    @ViewState private var automatic = true
     @ViewState private var endpoint = ""
     @ViewState private var port = ""
     private var active: Bool { wallet.screen == .wallet }
+    private var switchingNode: Bool {
+        active && chain == wallet.chain && method == 0 && automatic && wallet.connectedOnion != nil
+    }
     private var valid: Bool {
         switch method {
-        case 0: return Route.validOnion(endpoint)
+        case 0: return automatic || Route.validOnion(endpoint)
         case 1: return UInt16(port).map { $0 > 0 } ?? false
         default: return true
         }
@@ -243,17 +264,34 @@ struct NetworkSettings: View {
                 Text("Offline").tag(2)
             }.pickerStyle(.segmented)
             if method == 0 {
-                Field("Onion node") {
-                    HStack {
-                        TextField("v3 onion address and port", text: $endpoint).entry()
-                        Menu("Choose") {
-                            ForEach(chain.onions, id: \.self) { node in
-                                Button(node.abbreviated) { endpoint = node }
-                            }
-                        }.fixedSize()
+                Picker("Node", selection: $automatic) {
+                    Text("Automatic").tag(true)
+                    Text("Manual").tag(false)
+                }.pickerStyle(.segmented)
+                if automatic {
+                    if switchingNode, let node = wallet.connectedOnion {
+                        LabeledContent("Current node", value: node.abbreviated).font(.callout)
+                        Text("This closes your wallet. Unlock again to try a different Tor node. Your last saved scan is kept.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Plover checks up to three nodes over Tor, one at a time. Only the selected node receives your scan requests.")
+                            .foregroundStyle(.secondary)
                     }
+                } else {
+                    Field("Onion node") {
+                        HStack {
+                            TextField("v3 onion address and port", text: $endpoint).entry()
+                            Menu("Choose") {
+                                ForEach(chain.onions, id: \.self) { node in
+                                    Button(node.abbreviated) { endpoint = node }
+                                }
+                            }.fixedSize()
+                        }
+                    }
+                    Text("Only this node will be used. No automatic checks or fallback.").foregroundStyle(.secondary)
                 }
-                Text("Only .onion nodes are allowed. If Tor stops, Plover locks. A node can observe request timing and block ranges.").foregroundStyle(.secondary)
+                Text("A node can see timing and block ranges. Plover never switches nodes during a scan.")
+                    .font(.callout).foregroundStyle(.secondary)
             } else if method == 1 {
                 Field("Port on 127.0.0.1") { TextField("Port", text: $port).entry() }
                 Text("Run your own monerod on this Mac. Plover treats it as untrusted. Your node manages its own peer connections.").foregroundStyle(.secondary)
@@ -268,13 +306,11 @@ struct NetworkSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(active ? "Lock and apply" : "Apply") {
+                Button(switchingNode ? "Try another node" : active ? "Lock and apply" : "Apply") {
                     guard wallet.screen != .locked else { return }
-                    let next: Route = method == 0 ? .tor(endpoint) : (method == 1 ? .local(UInt16(port) ?? 0) : .offline)
-                    if active { wallet.lock() }
-                    wallet.chain = chain
-                    wallet.route = next
-                    if !wallet.names.contains(wallet.name) { wallet.name = wallet.names.first ?? "" }
+                    let tor: Route = automatic ? .automaticTor : .tor(endpoint)
+                    let next: Route = method == 0 ? tor : (method == 1 ? .local(UInt16(port) ?? 0) : .offline)
+                    wallet.applyConnection(chain: chain, route: next)
                     dismiss()
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!valid)
             }
@@ -284,7 +320,8 @@ struct NetworkSettings: View {
                 endpoint = chain.preferredOnion
                 port = String(chain.localPort)
                 switch wallet.route {
-                case .tor(let node): endpoint = node
+                case .automaticTor: endpoint = wallet.connectedOnion ?? chain.preferredOnion
+                case .tor(let node): automatic = false; endpoint = node
                 case .local(let p): method = 1; port = String(p)
                 case .offline: method = 2
                 }

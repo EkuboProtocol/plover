@@ -38,7 +38,7 @@ import WalletKit
                 throw EngineError.unavailable
             }
         }
-        guard wallet.chain == .stage, wallet.route == .tor(Chain.stage.preferredOnion) else { throw EngineError.route }
+        guard wallet.chain == .stage, wallet.route == .automaticTor else { throw EngineError.route }
         try await render(wallet, "welcome")
         wallet.chain = .stage
         wallet.route = .offline
@@ -57,6 +57,16 @@ import WalletKit
         await wallet.quit()
         guard wallet.backup.isEmpty, wallet.rpc == nil else { throw EngineError.engine }
         try await render(wallet, "unlock")
+        wallet.applyConnection(chain: .stage, route: .tor(Chain.stage.preferredOnion))
+        wallet.toggleTor(false)
+        guard wallet.route == .offline else { throw EngineError.route }
+        wallet.toggleTor(true)
+        guard wallet.route == .tor(Chain.stage.preferredOnion) else { throw EngineError.route }
+        wallet.applyConnection(chain: .stage, route: .offline)
+        wallet.toggleTor(true)
+        guard wallet.route == .automaticTor else { throw EngineError.route }
+        try await render(wallet, "automatic")
+        wallet.toggleTor(false)
         let first = clock.now
         wallet.open("Daily", password: password)
         try await idle()
@@ -155,21 +165,26 @@ import WalletKit
         let exported = try await restore("Exported", offset.backup)
         guard exported.address == offset.address else { throw WalletRPCError.badSeed }
         print("OK   One-character password, confirmation, 16-word Polyseed and offset backup recovery")
-        if CommandLine.arguments.contains("--onion-restore") {
+        let automatic = CommandLine.arguments.contains("--automatic-tor")
+        if automatic || CommandLine.arguments.contains("--onion-restore") {
             // Exercise the actual UI model, including the offline-only restore
             // and re-open, against a second catalog node. Use a recent mainnet
             // checkpoint only for this newly generated, never-funded fixture.
             wallet.chain = .main
-            wallet.route = .tor(Chain.main.onions[2])
+            wallet.route = automatic ? .automaticTor : .tor(Chain.main.onions[2])
             wallet.open("Ephemeral", password: password, enrollment: .words(seed, "", 3_836_470))
             try await idle()
-            print("Restored a disposable wallet offline. Opening with a second catalog onion.")
+            print(automatic ? "Restored offline. Selecting a Tor node automatically." : "Restored offline. Connecting to a fixed Tor node.")
             wallet.open("Ephemeral", password: password)
             let start = clock.now
             while wallet.busy, start.duration(to: clock.now) < .seconds(150) {
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard !wallet.busy, wallet.screen == .wallet else { throw EngineError.engine }
+            guard let selected = wallet.connectedOnion, Chain.main.onions.contains(selected),
+                  automatic ? wallet.scanProgress.head != nil : selected == Chain.main.onions[2] else {
+                throw EngineError.route
+            }
             print("Opened wallet with Tor in \(start.duration(to: clock.now))")
             while wallet.lastScan == nil && !wallet.syncError && start.duration(to: clock.now) < .seconds(240) {
                 try await Task.sleep(for: .milliseconds(300))
@@ -185,6 +200,19 @@ import WalletKit
             try await idle()
             guard wallet.screen == .wallet, wallet.rpc === running else { throw EngineError.engine }
             print("OK   Locked and resumed on the same live onion wallet session")
+            if automatic && CommandLine.arguments.contains("--switch-node") {
+                wallet.applyConnection(chain: .main, route: .automaticTor)
+                try await idle()
+                guard wallet.screen == .welcome, wallet.connectedOnion == nil else { throw EngineError.route }
+                wallet.open("Ephemeral", password: password)
+                let limit = clock.now + .seconds(160)
+                while wallet.busy && clock.now < limit { try await Task.sleep(for: .milliseconds(100)) }
+                guard wallet.screen == .wallet, let replacement = wallet.connectedOnion,
+                      Chain.main.onions.contains(replacement), replacement != selected else {
+                    throw EngineError.route
+                }
+                print("OK   Try another node excluded the prior endpoint after reauthentication")
+            }
             await wallet.quit()
         }
         if CommandLine.arguments.contains("--tor") || CommandLine.arguments.contains("--stage-tor") {

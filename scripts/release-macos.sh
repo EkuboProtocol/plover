@@ -161,6 +161,7 @@ case "${1:-}" in
         scripts/prepare-monero.sh --test-daemon
         swift run WalletChecks --regtest
         python3 Tests/GuardianChecks.py
+        python3 Tests/NodeInfoChecks.py
         scripts/check-keychain.sh
         PLOVER_TEST_BUNDLE="$PWD/$app" scripts/check-interface.sh
         ;;

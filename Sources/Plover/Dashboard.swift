@@ -159,7 +159,9 @@ struct ScanStatus: View {
     }
 
     @ViewBuilder private var controls: some View {
-        if wallet.syncError && !wallet.syncing {
+        if wallet.syncing && wallet.scanProgress.stalled && wallet.route.usesTor {
+            Button("Change node…") { wallet.networkSheet = true }.disabled(wallet.busy)
+        } else if wallet.syncError && !wallet.syncing {
             Button("Change node") { wallet.networkSheet = true }
             Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
         } else {

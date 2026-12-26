@@ -23,6 +23,8 @@ func require(_ condition: Bool, _ message: String) throws {
             print("OK   Feather Polyseed recovery")
             try await TorTests.run()
             print("OK   Tor configuration and bootstrap parser")
+            try await TorNodeSelectionTests.run()
+            print("OK   Simulated onion selection, probe limit and cancellation")
             try await RPCTests.run()
             print("OK   Wallet operations")
             try await BackgroundSyncTests.run()

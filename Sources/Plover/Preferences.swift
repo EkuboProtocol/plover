@@ -17,7 +17,8 @@ struct Preferences: View {
         Form {
             Section("Connection") {
                 LabeledContent("Network", value: "\(wallet.chain.rawValue) · \(wallet.route.title)")
-                if case .tor(let node) = wallet.route {
+                if let node = wallet.connectedOnion {
+                    LabeledContent("Tor node", value: wallet.route == .automaticTor ? "Automatic" : "Manual")
                     HStack { Text(node).font(.caption.monospaced()); CopyButton(value: node) }
                 }
                 if case .local(let port) = wallet.route {
@@ -102,7 +103,7 @@ struct Preferences: View {
                 }
             }
             Section("About Plover") {
-                Text("Plover 0.1.2 · Monero 0.18.5.5 · Tor 0.4.9.18")
+                Text("Plover 0.1.3 · Monero 0.18.5.5 · Tor 0.4.9.18")
                 Text("Independent open-source software. This build has not received an independent security audit. Test recovery before using a wallet.")
                     .foregroundStyle(.secondary)
                 Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.").font(.callout)

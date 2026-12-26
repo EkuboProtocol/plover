@@ -4,8 +4,7 @@ public enum Chain: String, CaseIterable, Sendable {
     case main = "Mainnet", stage = "Stagenet"
 
     public var onions: [String] { self == .main ? Snapshot.mainOnions : Snapshot.stageOnions }
-    // Explicit choice from the bundled catalog. A failed session never
-    // silently changes node operators or routes.
+    // Starting point for the manual node editor and fixed-node tests.
     public var preferredOnion: String {
         if self == .stage, let stage = onions.first(where: { $0.hasPrefix("plowsoffjexmxalw") }) { return stage }
         return onions[0]
@@ -33,7 +32,14 @@ public enum Chain: String, CaseIterable, Sendable {
 }
 
 public enum Route: Equatable, Sendable {
-    case offline, local(UInt16), tor(String)
+    case offline, local(UInt16), tor(String), automaticTor
+
+    public var usesTor: Bool {
+        switch self {
+        case .tor, .automaticTor: return true
+        case .offline, .local: return false
+        }
+    }
 
     public static func validOnion(_ text: String) -> Bool {
         let parts = text.split(separator: ":", omittingEmptySubsequences: false)
@@ -59,16 +65,17 @@ public enum Route: Equatable, Sendable {
         switch self {
         case .offline: return "Offline"
         case .local: return "Local node"
-        case .tor: return "Tor"
+        case .tor, .automaticTor: return "Tor"
         }
     }
 }
 
 public enum EngineError: LocalizedError {
-    case route, engine, files, invalidName, duplicate, unavailable
+    case route, noTorNode, engine, files, invalidName, duplicate, unavailable
     public var errorDescription: String? {
         switch self {
         case .route: return "Choose a v3 onion address and port, or your own local node."
+        case .noTorNode: return "No synced node responded over Tor. Retry to check another selection, choose a node manually or open offline."
         case .engine: return "The private wallet service could not start. Check the app bundle and try again."
         case .files: return "The wallet folder is unavailable or has unsafe permissions."
         case .invalidName: return "Use 1–40 letters, numbers, spaces, hyphens or underscores."

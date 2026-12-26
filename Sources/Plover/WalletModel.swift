@@ -31,7 +31,17 @@ enum Enrollment {
     @Published var screen: Screen = .welcome
     @Published var page: Page = .overview
     @Published var chain: Chain = .main
-    @Published var route: Route = .tor(Chain.main.preferredOnion)
+    @Published var route: Route = .automaticTor {
+        didSet {
+            // Keep a manual choice through an Offline → Tor toggle on this
+            // welcome screen. Never carry it over to a different wallet.
+            if route != .offline { manualOnion = nil }
+        }
+    }
+    private var manualOnion: String?
+    @Published private(set) var connectedOnion: String?
+    private var initialNodeHeight: UInt64?
+    private var skipOnNextConnection: String?
     @Published var name = ""
     @Published var failure: String?
     @Published var busy = false
@@ -82,7 +92,7 @@ enum Enrollment {
         // Start the alpha with test funds on a new Mac. Preserve existing mainnet wallets.
         if vault.names(.main).isEmpty { chain = .stage }
         name = vault.names(chain).first ?? ""
-        route = name.isEmpty ? .tor(chain.preferredOnion) : .offline
+        route = name.isEmpty ? .automaticTor : .offline
     }
 
     var names: [String] { vault.names(chain) }
@@ -142,6 +152,35 @@ enum Enrollment {
         }
     }
 
+    func toggleTor(_ enabled: Bool) {
+        guard screen == .welcome, !busy else { return }
+        if enabled {
+            if route == .offline { route = manualOnion.map(Route.tor) ?? .automaticTor }
+        } else {
+            if case .tor(let node) = route { manualOnion = node }
+            route = .offline
+        }
+    }
+
+    func selectWallet(_ wallet: String) {
+        guard !busy, screen == .welcome, name != wallet else { return }
+        name = wallet
+        manualOnion = nil
+        skipOnNextConnection = nil
+        route = .offline
+    }
+
+    func applyConnection(chain nextChain: Chain, route nextRoute: Route) {
+        guard !busy, screen != .locked else { return }
+        let skip = nextRoute == .automaticTor && chain == nextChain ? connectedOnion : nil
+        if screen == .wallet { lock() }
+        manualOnion = nil
+        skipOnNextConnection = skip
+        chain = nextChain
+        route = nextRoute
+        if !names.contains(name) { name = names.first ?? "" }
+    }
+
     func open(_ wallet: String, password: String, enrollment: Enrollment? = nil, remember: Bool = false) {
         guard !busy, !hasSession else { return }
         do { try vault.validate(wallet, chain: chain, creating: enrollment != nil) }
@@ -158,7 +197,14 @@ enum Enrollment {
                 if enrollment != nil { try? FileManager.default.removeItem(at: scope.root) }
             }
             do {
-                let client = try await engine.start(chain: chain, route: active) { percent in
+                let client = try await engine.start(chain: chain, route: active,
+                                                   skippingOnion: skipOnNextConnection, checking: { attempt, total in
+                    Task { @MainActor [weak self] in
+                        if self?.sessionID == session && self?.busy == true {
+                            self?.progress = "Checking Tor node \(attempt) of \(total)…"
+                        }
+                    }
+                }) { percent in
                     Task { @MainActor [weak self] in
                         if self?.sessionID == session && self?.busy == true {
                             self?.progress = percent < 100 ? "Connecting to Tor · \(percent)%" : "Unlocking wallet…"
@@ -166,6 +212,10 @@ enum Enrollment {
                     }
                 }
                 try Task.checkCancellation()
+                let chosen = await engine.selectedOnion
+                let initialHeight = await engine.initialNodeHeight
+                try Task.checkCancellation()
+                if enrollment == nil { progress = "Unlocking wallet…" }
                 rpc = client
                 var isView = false
                 switch enrollment {
@@ -212,6 +262,8 @@ enum Enrollment {
                     watchOnly = try await client.isViewOnly() ?? true
                     try Task.checkCancellation()
                     name = wallet
+                    connectedOnion = chosen
+                    initialNodeHeight = initialHeight
                     try await reload(client)
                     try Task.checkCancellation()
                     if active != .offline && !watchOnly && syncWhenLocked {
@@ -238,6 +290,7 @@ enum Enrollment {
                             failure = "Wallet unlocked, but the password couldn’t be saved to Keychain. Keep your wallet password."
                         }
                     }
+                    skipOnNextConnection = nil
                     hidden = concealOnOpen
                     screen = .wallet
                     startTimer()
@@ -248,6 +301,8 @@ enum Enrollment {
                 await engine.stop()
                 guard session == sessionID else { return }
                 backend = nil
+                connectedOnion = nil
+                initialNodeHeight = nil
                 rpc = nil
                 busy = false
                 progress = ""
@@ -292,6 +347,9 @@ enum Enrollment {
         guard shutdown == nil else { return }
         let engine = backend
         backend = nil
+        connectedOnion = nil
+        initialNodeHeight = nil
+        manualOnion = nil
         rpc?.invalidate()
         lockedRPC?.invalidate()
         rpc = nil
@@ -358,7 +416,7 @@ enum Enrollment {
                     let next = try await client.height()
                     try Task.checkCancellation()
                     guard session == sessionID else { return }
-                    let head = client.reportedNodeHeight
+                    let head = client.reportedNodeHeight ?? initialNodeHeight
                     if height != next { lastScan = Date() }
                     height = next
                     scanProgress.observe(scanned: next, head: head)
@@ -487,7 +545,7 @@ enum Enrollment {
         contacts = book
         transfers = history
         height = current
-        if route != .offline { scanProgress.observe(scanned: current, head: client.reportedNodeHeight) }
+        if route != .offline { scanProgress.observe(scanned: current, head: client.reportedNodeHeight ?? initialNodeHeight) }
     }
 
     func storeAndReload(_ rpc: WalletRPC, account: UInt32? = nil) async throws {
@@ -518,7 +576,7 @@ enum Enrollment {
         guard screen == .wallet, !syncing, !busy, route != .offline, let rpc else { return }
         syncing = true
         scanProgress = ScanProgress(estimatedHead: lastScan == nil ? chain.estimatedHead() : nil)
-        scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
+        scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight ?? initialNodeHeight)
         let session = sessionID
         scan = Task {
             defer {
@@ -533,6 +591,7 @@ enum Enrollment {
                 if lastScan == nil {
                     try await rpc.autoRefresh(true, period: 12)
                     var previous = height
+                    var unchangedSince = ContinuousClock.now
                     var checkpoint = Date()
                     while true {
                         try await Task.sleep(for: .seconds(2))
@@ -545,7 +604,14 @@ enum Enrollment {
                             scanProgress = ScanProgress()
                         }
                         scanProgress.observe(scanned: next, head: rpc.reportedNodeHeight)
-                        if next == previous { break }
+                        if next == previous {
+                            // A quiet sample between batches is normal on Tor.
+                            // Give the automatic refresher a full 12-second period
+                            // before asking for a blocking final confirmation.
+                            if unchangedSince.duration(to: .now) >= .seconds(14) { break }
+                            continue
+                        }
+                        unchangedSince = .now
                         previous = next
                         height = next
                         if Date().timeIntervalSince(checkpoint) >= 30 {
@@ -560,6 +626,7 @@ enum Enrollment {
                 try await reload(rpc, pool: true)
                 try Task.checkCancellation()
                 scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
+                initialNodeHeight = nil
                 syncError = false
                 lastScan = Date()
             } catch {

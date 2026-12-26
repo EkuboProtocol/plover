@@ -126,7 +126,7 @@ struct ToolsPage: View {
                     Spacer(minLength: 12)
                     Button("Clear") { clear() }
                     Button(action) {
-                        if tool != .message, case .tor = wallet.route { confirmLookup = true }
+                        if tool != .message, wallet.route.usesTor { confirmLookup = true }
                         else { submit() }
                     }
                     .buttonStyle(.borderedProminent)

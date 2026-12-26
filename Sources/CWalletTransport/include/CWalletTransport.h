@@ -16,3 +16,12 @@ bool wallet_transport_post(
     bool (*cancelled)(void *context),
     bool (*receive)(void *context, const uint8_t *bytes, size_t count),
     void *context);
+
+// Synchronously probe a catalog onion via the loopback Tor SOCKS listener.
+// Only POST /get_info with an empty JSON object is permitted. Receive is
+// called once on HTTP 200 with a nonempty, complete body of at most 16 KiB.
+bool wallet_node_info(
+    uint16_t proxy_port, const char *onion_endpoint, long timeout_seconds,
+    bool (*cancelled)(void *context),
+    bool (*receive)(void *context, const uint8_t *bytes, size_t count),
+    void *context);

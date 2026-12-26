@@ -1,15 +1,15 @@
-# Verify Plover 0.1.2 alpha
+# Verify Plover 0.1.3 alpha
 
 **Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
 
-This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). The previous [0.1.1 development build](VERIFY-0.1.1.md) uses a different certificate and has no notarization.
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, use the [0.1.2 verification guide](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build guide](VERIFY-0.1.1.md).
 
 ## Expected release
 
 | Item | Expected value |
 | --- | --- |
-| Disk image | `Plover-0.1.2-arm64.dmg` |
-| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.2) and the attached `SHA256SUMS` file |
+| Disk image | `Plover-0.1.3-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.3) and the attached `SHA256SUMS` file |
 | App identifier | `com.moodysalem.Plover` |
 | Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
 | Apple Team ID | `25NDUU3KKC` |
@@ -28,7 +28,7 @@ Confirm the fingerprint and release digest with the maintainer through an indepe
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.2-arm64.dmg
+image=Plover-0.1.3-arm64.dmg
 shasum -a 256 "$image"
 cat SHA256SUMS
 hdiutil verify "$image"
@@ -46,7 +46,7 @@ The commands below mount the verified DMG read-only at a fresh path, check the a
 ```sh
 /bin/bash <<'VERIFY'
 set -euo pipefail
-image=Plover-0.1.2-arm64.dmg
+image=Plover-0.1.3-arm64.dmg
 expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 digest=$(shasum -a 256 "$image")
 [[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
@@ -79,7 +79,7 @@ mounted=1
 app="$volume/Plover.app"
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.2 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.3 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
 verify_signer "$app"
 bin="$app/Contents/Resources/runtime/bin"
@@ -93,6 +93,12 @@ VERIFY
 ```
 
 If all checks pass, reopen the verified DMG and drag Plover to Applications. If macOS rejects the download, stop and report the failure without sharing wallet data.
+
+## Check Tor node selection
+
+Create a disposable Stagenet wallet offline. When opening it with automatic Tor selection, Plover asks up to three bundled onion nodes for their public status, one at a time, through Tor. It stops at the first responsive node that reports it is synced. These checks happen before the wallet opens. Each contacted node can observe the timing of its status request, and a node can misreport its status.
+
+Only the selected node receives wallet sync requests. Plover never scans through multiple nodes in parallel or silently switches nodes during a scan. To choose a specific node instead, select a v3 `.onion` address manually in the connection settings before opening the wallet.
 
 ## Test the lock behavior
 
@@ -113,6 +119,6 @@ Use the exact source commit linked from the release. Review [Monero staging](../
 
 ## Before public distribution
 
-* Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, unavailable Tor, background scanning, full close and interrupted sync.
+* Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, automatic and manual Tor selection, unavailable Tor, background scanning, full close and interrupted sync.
 * Arrange independent review of recovery, local authentication, Keychain access, payment review, signing, background sync and subprocess isolation. Publish the exact revision, scope and unresolved issues.
 * Confirm the upstream notices and corresponding sources, establish a private security-reporting channel and review the release links. Follow the [Pages guide](PAGES.md) after approval.

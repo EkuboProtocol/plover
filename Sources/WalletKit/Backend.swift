@@ -6,6 +6,8 @@ import Security
 public actor Backend {
     private let binaries: URL
     private let vault: Vault
+    public private(set) var selectedOnion: String?
+    public private(set) var initialNodeHeight: UInt64?
     private var tor: TorService?
     private var guardian: Process?
     private var lifeline: FileHandle?
@@ -20,7 +22,8 @@ public actor Backend {
         session = vault.root.appendingPathComponent("Sessions/\(UUID().uuidString)")
     }
 
-    public func start(chain: Chain, route: Route,
+    public func start(chain: Chain, route: Route, skippingOnion: String? = nil,
+                      checking: @escaping @Sendable (Int, Int) -> Void = { _, _ in },
                       progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> WalletRPC {
         guard !started, !closed else { throw EngineError.unavailable }
         started = true
@@ -36,16 +39,29 @@ public actor Backend {
                 try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             }
             var proxy: UInt16?
-            if case .tor(let node) = route {
-                guard Route.validOnion(node) else { throw EngineError.route }
+            var resolved = route
+            if route.usesTor {
+                if case .tor(let node) = route, !Route.validOnion(node) { throw EngineError.route }
                 let client = TorService(executable: binaries.appendingPathComponent("tor"),
                                         dataDirectory: vault.root.appendingPathComponent("Tor"))
                 tor = client
-                proxy = try await client.start(progress: progress)
+                let port = try await client.start(progress: progress)
+                proxy = port
+                if route == .automaticTor {
+                    let candidates = TorNodeSelection.candidates(chain, skipping: skippingOnion)
+                    let selection = try await TorNodeSelection.select(chain: chain, candidates: candidates,
+                                                                       checking: checking) { node in
+                        try await TorStatusRequest.fetch(node: node, proxy: port)
+                    }
+                    resolved = .tor(selection.node)
+                    initialNodeHeight = selection.height
+                }
+                guard await client.isRunning, case .tor(let selected) = resolved else { throw EngineError.route }
+                selectedOnion = selected
             }
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
-            let daemon = try route.daemon(proxy: proxy)
+            let daemon = try resolved.daemon(proxy: proxy)
             let tls = try WalletTLS.make(in: session)
             defer { tls.removeFiles() }
             let port = try Self.availablePort()
