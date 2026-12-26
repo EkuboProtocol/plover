@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-550 0 2600 800" width="2600" height="800">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop offset=".16" stop-color="#fff4e0"/>
+      <stop offset=".67" stop-color="#ffe5be"/>
+      <stop offset="1" stop-color="#ffbd81"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ff803d"/><stop offset="1" stop-color="#e73d17"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#efbc8b"/><stop offset=".47" stop-color="#82a399"/><stop offset="1" stop-color="#28585c"/>
+    </linearGradient>
+    <linearGradient id="land" x2=".2" y2="1">
+      <stop stop-color="#50716d"/><stop offset="1" stop-color="#1c474c"/>
+    </linearGradient>
+    <path id="bird" d="M-97 20Q-61 15-30-4Q-39-34-88-72C-25-60-19-32 10-16Q38-48 89-51Q51-35 34-11L50-14Q67-24 75-10L98-6 74-4C44 21 3 19-45 14Z" fill="#0d292c"/>
+    <path id="ripples" d="M0 0h61m17 0h12m-76 6h94m-5 5h35M3 14h23m22 0h14m32-11h21m-80 17h46m19-5h59m-14 9h31M8 25h14m32 2h13m15 1h19m-90 7h47m17-2h19m17 0h28"/>
+  </defs>
+  <path d="M-550 0h2600v650H-550Z" fill="url(#sky)"/>
+  <circle cx="1115" cy="394" r="203" fill="url(#sun)"/>
+  <g fill="#fff3da" opacity=".6">
+    <path d="M1220 346q30-7 57-8 20-9 59-7c38-15 71-27 101-23 26-35 88-42 116-34 20 6 56 26 72 27 33-12 78-7 117 12l104 26-368 2-148 5Z"/>
+    <path d="M759 424q61-10 88-6 14-14 61-9 11 0 37 9l103 6ZM1242 357l121-4 49 4ZM839 438l93-4 57 4Z"/>
+  </g>
+  <path fill="#de9770" d="M-550 467 2 621l252 14 364-25 61-8 33-10 51-4 60-25 23-2 47-21 32-3 20-8 25 2 53 20 48 3 30-6 32 3 47-26 23-5 30-17 22 1 73-32 23 5 60-16 40-3 28-19 8 1 52-16 108 29 49-8 123-66 231-35v385H-550Z"/>
+  <path fill="#aa765b" d="m-550 498 467 146 195 18 386-18 99-25 60 1 33-10 44 1 119-30 34 2 74-18 30 6 33-2 93 24 61-10 75-38 33-7 46-21 36 4 68-18 57 16 44-3 104 21 72-20 95-78 242-55v313H-550Z"/>
+  <path fill="#817365" d="m-550 427 375 123 85 33 82 11 90 26 104 12 130 25 300-37 64 5 92-24 76 6 44-8 45 6 105 25 65-4 110-33 46-3 90-37 42-6 60 10 33-7 50 6 84-16 53-20 28 5 72-36 299-73v309H-550Z"/>
+  <path fill="#43605c" d="m-550 458 373 115 57 28 19-1 40 17 31 2 105 29 289 7 145-14 103 4 30-7 53 9 29-6 57-4 20-4 20 4 37 18 138 9 58-16 90 9 65-20 52-5 27-16 51-8 82-29 29 1 34-13 31 4 13-4 51 4 54-16 31 3 128-38 302-93v317H-550Z"/>
+  <path fill="url(#sea)" d="M-550 646h2600v154H-550Z"/>
+  <g fill="none" stroke="#184446" stroke-width="1.6" opacity=".45">
+    <use href="#ripples" x="427" y="647"/><use href="#ripples" x="615" y="653"/><use href="#ripples" x="816" y="649"/>
+    <use href="#ripples" x="945" y="656"/><use href="#ripples" x="1152" y="648"/><use href="#ripples" x="1281" y="656"/>
+    <use href="#ripples" x="504" y="679"/><use href="#ripples" x="698" y="689"/><use href="#ripples" x="869" y="683"/>
+    <use href="#ripples" x="1001" y="692"/><use href="#ripples" x="1171" y="690"/><use href="#ripples" x="1302" y="685"/>
+    <use href="#ripples" x="680" y="735"/><use href="#ripples" x="823" y="728"/><use href="#ripples" x="935" y="727"/>
+    <use href="#ripples" x="1129" y="728"/><use href="#ripples" x="1284" y="719"/><use href="#ripples" x="1012" y="757"/>
+  </g>
+  <g fill="none" stroke="#ffe2a2" stroke-width="2.4">
+    <use href="#ripples" x="1024" y="646"/>
+    <use href="#ripples" x="1045" y="678"/>
+    <path d="M1045 654h114m13 0h16m-121 16h48m-18-9h87m-122 20h38m-6 15h29m-39 10h67m-87 12h25m17 0h27m33-26h24m-108 37h47m11-16h18m-35 21h26m-61 17h42m-18 16h18m-8-24h27m-23 39h6"/>
+  </g>
+  <path fill="url(#land)" d="m-550 477 241 8 165 61 76 14 64 27 74 13 67 26 26 1 18 11 51 2 85 26 68-2 42 6 73-5 34-10 49 1 27-9 27 5 27-8 12 6 27-2 75 24 40 4 39 9 43 1 30 8H415l-37 14-455 64-473-90Z"/>
+  <path fill="#20494c" d="m2050 424-368 71-62 37-33 9-25 19-43 8-56 34-31 3-15 12-35 4-43 24-36 2-50 28-32 5-40 11h869Z"/>
+  <path fill="#113739" d="m2050 515-318 36-133 39-51 28-81 19-43 26-56 12-42 24-46 9-25 13-67 12h862Z"/>
+  <path fill="#0d292c" d="m-550 509 354 61 69 23 70 21 89 39 63 10 43 24 56-3 65 6 49 10 40-2 61 10 100-4 92 15 64-3 27 8 52-1 79 16 34-1 43 9 38 1 50 20 12 1 42 21 47 3 15 7H-550Zm2600 75-364 54-93 35-35 1-88 36-45 4-25 11-73 6-19 8-34 2-43 25-38 4-47 20-54 10h958Z"/>
+  <g transform="translate(1115 366) rotate(-9) scale(1.9)">
+    <use href="#bird"/>
+    <path fill="#ffedcf" d="M-36 10Q21 11 69-3Q24 31-36 10Z"/>
+    <circle cx="62" cy="-12" r="1.7" fill="#ffedcf"/>
+  </g>
+  <use href="#bird" transform="translate(847 295) rotate(-6) scale(.22)"/>
+  <use href="#bird" transform="translate(902 265) rotate(-13) scale(.13)"/>
+  <use href="#bird" transform="translate(1231 154) rotate(-7) scale(.15)"/>
+</svg>

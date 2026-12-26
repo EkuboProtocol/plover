@@ -190,7 +190,10 @@ struct SendPage: View {
 }
 
 extension WalletAddress {
-    var title: String { label.isEmpty ? (id == 0 ? "Primary address" : "Subaddress \(id)") : label }
+    var title: String {
+        if id == 0 { return label.isEmpty ? "Primary address" : "Primary address · \(label)" }
+        return label.isEmpty ? "Subaddress \(id)" : label
+    }
 }
 
 struct ReceivePage: View {
@@ -199,53 +202,78 @@ struct ReceivePage: View {
     @ViewState private var amount = ""
     @ViewState private var label = ""
     @ViewState private var query = ""
-    @ViewState private var uri: String?
+    @ViewState private var request: (address: String, uri: String)?
+    @ViewState private var showAll = false
     @ViewState private var creating = false
     @ViewState private var editing = false
-    var selected: WalletAddress? {
-        wallet.addresses.first { $0.id == index } ?? wallet.addresses.first { $0.id > 0 && !$0.used } ?? wallet.addresses.first
+    private var selected: WalletAddress? {
+        wallet.addresses.first { $0.id == index && (showAll || ($0.id > 0 && !$0.used)) }
+            ?? wallet.addresses.first(where: \.isUnassigned)
     }
     private var filtered: [WalletAddress] {
-        wallet.addresses.reversed().filter { a in
-            query.isEmpty || a.address.contains(query) || a.title.localizedCaseInsensitiveContains(query)
+        wallet.addresses.filter { a in
+            (showAll || (a.id > 0 && !a.used))
+                && (query.isEmpty || a.address.contains(query) || a.title.localizedCaseInsensitiveContains(query))
         }
     }
     var body: some View {
+        let current = selected
+        let scanned = wallet.lastScan != nil && !wallet.syncError
         VStack(alignment: .leading, spacing: 17) {
-            if let address = selected {
+            if let address = current {
+                // A scan can advance the default address while a request is on screen.
+                let uri = request?.address == address.address ? request?.uri : nil
                 HStack(alignment: .center, spacing: 20) {
                     QRCode(payload: uri ?? address.address).frame(width: 176, height: 176)
                     VStack(alignment: .leading, spacing: 11) {
                         HStack {
                             Text(address.title).lineLimit(1).font(.headline)
-                            Button { edit(address) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
+                            if address.id > 0 {
+                                Button { edit(address) } label: { Image(systemName: "pencil") }
+                                    .buttonStyle(.plain).help("Edit subaddress label")
+                            }
                             Spacer()
                             if address.used || address.id == 0 { Text("Reuse risk").foregroundStyle(.orange) }
                         }
                         Text(address.address).font(.system(size: 13, design: .monospaced))
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
-                            Button("Copy address") { wallet.copy(address.address) }
+                            Button("Copy address") { share(address, text: address.address) }
                             if let uri {
-                                Button("Copy request") { wallet.copy(uri) }
+                                Button("Copy request") { share(address, text: uri) }
+                            }
+                            if address.isUnassigned {
+                                Button("Mark shared") { share(address, text: nil) }
+                                    .help("Reserve this QR address locally so it won’t be suggested next time.")
                             }
                         }
                         HStack {
                             TextField("Optional amount in XMR", text: $amount).textFieldStyle(.roundedBorder)
-                                .onChange(of: amount) { uri = nil }
+                                .onChange(of: amount) { request = nil }
                             Button("Update QR") {
                                 let value = XMR.parse(amount) ?? 0
                                 wallet.run { rpc in
-                                    uri = try await rpc.makeURI(address: address.address, amount: value)
+                                    let uri = try await rpc.makeURI(address: address.address, amount: value)
+                                    request = (address.address, uri)
                                 }
                             }.disabled((XMR.parse(amount) ?? 0) == 0)
                         }
                     }
                 }.frame(maxWidth: .infinity).card()
-                Text("Use a different subaddress for each payer to keep payments separate.").foregroundStyle(.secondary)
+                if scanned {
+                    Text("Copying reserves the address locally. For a QR scan, choose Mark shared.").foregroundStyle(.secondary)
+                } else {
+                    Label("Sync before sharing. Earlier payments may still be missing.", systemImage: "clock")
+                        .foregroundStyle(.secondary)
+                }
             }
             HStack {
                 Text("Addresses").font(.title2.weight(.semibold))
+                Picker("Address list", selection: $showAll) {
+                    Text(scanned ? "Unused" : "Receiving").tag(false)
+                    Text("All").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    .help("All includes the primary address and previously used subaddresses.")
                 Spacer()
                 TextField("Search addresses", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 190)
                 Button { creating = true; label = ""; editing = true } label: {
@@ -262,18 +290,20 @@ struct ReceivePage: View {
                                     Text(a.address.abbreviated).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }.lineLimit(1)
                                 Spacer()
-                                Text(a.used ? "Used" : "Unused").foregroundStyle(.secondary).font(.caption)
-                                Image(systemName: selected?.id == a.id ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected?.id == a.id ? Color.ember : Color.secondary)
+                                Text(a.used ? "Used" : !a.label.isEmpty && a.id > 0 ? "Reserved" : (scanned ? "Unused" : "Unverified"))
+                                    .foregroundStyle(.secondary).font(.caption)
+                                Image(systemName: current?.id == a.id ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(current?.id == a.id ? Color.ember : Color.secondary)
                             }.padding(12).contentShape(Rectangle())
-                                .background(selected?.id == a.id ? Color.mist : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                                .background(current?.id == a.id ? Color.mist : Color.clear, in: RoundedRectangle(cornerRadius: 10))
                         }.buttonStyle(.plain)
                     }
                 }
             }
         }.padding(.horizontal, 32).padding(.bottom, 22)
-            .onChange(of: selected?.id) { uri = nil; amount = "" }
-            .onChange(of: wallet.hidden) { _, hidden in if hidden { uri = nil; amount = "" } }
+            .onChange(of: current?.address) { request = nil; amount = "" }
+            .onChange(of: showAll) { _, all in if !all { index = selected?.id } }
+            .onChange(of: wallet.hidden) { _, hidden in if hidden { request = nil; amount = "" } }
             .disabled(wallet.busy)
             .alert(creating ? "New subaddress" : "Edit label", isPresented: $editing) {
                 TextField("Optional label", text: $label)
@@ -284,15 +314,35 @@ struct ReceivePage: View {
                             let a = try await rpc.createAddress(account: wallet.account, label: label.trimmed)
                             index = a.id
                             query = ""
-                        } else if let a = selected {
-                            try await rpc.labelAddress(account: wallet.account, index: a.id, label: label.trimmed)
+                        } else if let index {
+                            // A scan can mark the edited address used while the alert is open.
+                            try await rpc.labelAddress(account: wallet.account, index: index, label: label.trimmed)
                         }
                         try await wallet.storeAndReload(rpc)
                     }
                 }
             }
     }
-    func edit(_ address: WalletAddress) { creating = false; label = address.label; editing = true }
+    private func share(_ address: WalletAddress, text: String?) {
+        guard address.isUnassigned else {
+            if let text { wallet.copy(text) }
+            return
+        }
+        // Only publish the clipboard after the reservation has been saved.
+        // Keep this QR selected for the payer until the user leaves Receive.
+        let account = wallet.account
+        index = address.id
+        wallet.run { rpc in
+            try await rpc.labelAddress(account: account, index: address.id, label: "Shared")
+            try await wallet.storeAndReload(rpc)
+            try Task.checkCancellation()
+            guard wallet.account == account, wallet.page == .receive else { return }
+            if let text { wallet.copy(text) }
+            else { wallet.toast("Marked as shared") }
+        }
+    }
+
+    func edit(_ address: WalletAddress) { index = address.id; creating = false; label = address.label; editing = true }
 }
 
 private struct QRCode: View {

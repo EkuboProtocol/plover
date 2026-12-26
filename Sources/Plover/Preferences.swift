@@ -40,19 +40,40 @@ struct Preferences: View {
                 Text("Locking ends the wallet session. You can also lock with ⌘L.").foregroundStyle(.secondary)
             }
             Section("Wallet security") {
+                if wallet.savedPassword {
+                    Button("Forget saved password on this Mac") {
+                        wallet.run { _ in
+                            try await wallet.forgetPassword()
+                            wallet.toast("Removed from Keychain")
+                        }
+                    }
+                    Text("Plover asks for Mac authentication before using your saved password. Changing it removes the saved copy.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 DisclosureGroup("Change password", isExpanded: $changing) {
                     SecureField("Current password", text: $password)
-                    SecureField("New password · at least 12 characters", text: $newPassword)
+                    SecureField("New password", text: $newPassword)
                     SecureField("Confirm password", text: $confirmation)
+                    let issue = passwordIssue(newPassword, confirmation: confirmation)
+                    if let issue, !newPassword.isEmpty || !confirmation.isEmpty {
+                        Text(issue).foregroundStyle(.secondary)
+                    }
                     Button("Change password") {
                         wallet.run { rpc in
                             defer { password = ""; newPassword = ""; confirmation = "" }
                             try await rpc.changePassword(old: password, new: newPassword)
+                            if wallet.savedPassword {
+                                do { try await wallet.forgetPassword() }
+                                catch {
+                                    wallet.failure = "Password changed. Remove the old saved password in Keychain Access."
+                                    return
+                                }
+                            }
                             try await rpc.store()
                             changing = false
                             wallet.toast("Password changed")
                         }
-                    }.disabled(password.isEmpty || newPassword.count < 12 || !newPassword.utf8.elementsEqual(confirmation.utf8))
+                    }.disabled(password.isEmpty || issue != nil)
                 }
                 if secret.isEmpty {
                     HStack {
@@ -68,14 +89,14 @@ struct Preferences: View {
                         Button("Hide now") { hide() }
                     }
                 }
-                Text("Secrets are shown for one minute after Mac authentication. Keep the original backup, including any offset. A recovered Polyseed is shown here as its equivalent Monero mnemonic.")
+                Text("Secrets are shown for one minute after Mac authentication. Keep the original words and offset. The exported Monero phrase already includes the offset. Restore that phrase with the offset field empty.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Show wallet folder in Finder") {
                     NSWorkspace.shared.open(wallet.vault.folder(wallet.chain))
                 }
             }
             Section("About Plover") {
-                Text("Plover 0.1.0 · Monero 0.18.5.5 · Tor 0.4.9.18")
+                Text("Plover 0.1.1 · Monero 0.18.5.5 · Tor 0.4.9.18")
                 Text("Independent open-source software. This build has not received an independent security audit. Test recovery before using a wallet.")
                     .foregroundStyle(.secondary)
                 Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.").font(.callout)

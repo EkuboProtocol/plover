@@ -5,6 +5,7 @@ struct Welcome: View {
     @EnvironmentObject var wallet: WalletModel
     @ViewState private var password = ""
     @FocusState private var focus: Bool
+    @ViewState private var remember = false
 
     var body: some View {
         GeometryReader { geo in
@@ -53,12 +54,34 @@ struct Welcome: View {
                                     ForEach(wallet.names, id: \.self) { Text($0).tag($0) }
                                 }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity)
                             }
+                            if case .local = wallet.route {
+                                Label("Your node manages its own internet connection.", systemImage: "desktopcomputer")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            } else {
+                                Picker("Connection", selection: Binding(get: { wallet.route != .offline }, set: { sync in
+                                    wallet.route = sync ? .tor(wallet.chain.preferredOnion) : .offline
+                                })) {
+                                    Text("Offline").tag(false)
+                                    Text("Sync over Tor").tag(true)
+                                }.pickerStyle(.segmented).labelsHidden()
+                            }
+                            if wallet.savedPassword {
+                                Button {
+                                    password = ""
+                                    wallet.unlockFromKeychain()
+                                } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
+                                    .buttonStyle(ActionStyle(wide: true))
+                            }
                             SecureField("Wallet password", text: $password).entry().focused($focus)
                                 .onSubmit(unlock).onAppear { focus = true }
-                                .onChange(of: wallet.name) { _, _ in password = "" }
+                                .onChange(of: wallet.keychain) { _, _ in password = ""; remember = false }
+                            if !wallet.savedPassword {
+                                Toggle("Save password in this Mac’s Keychain", isOn: $remember)
+                                    .help("Optional. Plover requests Mac authentication for each Keychain unlock. Keep your offline backup.")
+                            }
                             Button(action: unlock) {
-                                Label("Unlock", systemImage: "lock.open")
-                            }.buttonStyle(ActionStyle(wide: true)).disabled(password.isEmpty)
+                                Label(wallet.savedPassword ? "Unlock with password" : "Unlock", systemImage: "lock.open")
+                            }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true)).disabled(password.isEmpty)
                         }.disabled(wallet.busy)
                         if !wallet.progress.isEmpty {
                             HStack(spacing: 10) {
@@ -78,13 +101,13 @@ struct Welcome: View {
                     Spacer()
                     HStack(spacing: 7) {
                         Image(systemName: "lock")
-                        Text("Your keys stay on this Mac.")
+                        Text(wallet.chain == .stage ? "Alpha · Stagenet uses test funds." : "Alpha · Avoid real funds or recovery phrases.")
                     }.font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 410).padding(.horizontal, 42).padding(.vertical, 34)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
+        }.task(id: wallet.keychain) { await wallet.checkSavedPassword() }
     }
 
     private var connectionText: String {
@@ -97,7 +120,7 @@ struct Welcome: View {
 
     private func unlock() {
         guard !password.isEmpty, !wallet.busy else { return }
-        wallet.open(wallet.name, password: password)
+        wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword)
         password = ""
     }
 
@@ -138,7 +161,7 @@ struct NetworkSettings: View {
             Text("Connection").font(.title.bold())
             Picker("Network", selection: Binding(get: { chain }, set: { new in
                 chain = new
-                endpoint = new.onions[0]
+                endpoint = new.preferredOnion
                 port = String(new.localPort)
             })) {
                 ForEach(Chain.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -166,7 +189,11 @@ struct NetworkSettings: View {
             } else {
                 Text("The wallet engine cannot make outbound connections. Balances may be stale. You can still use local tools.").foregroundStyle(.secondary)
             }
-            if chain == .stage { Text("Stagenet coins have no monetary value.").foregroundStyle(.orange) }
+            if chain == .stage {
+                Text("Stagenet coins have no monetary value.").foregroundStyle(.secondary)
+            } else {
+                Text("Mainnet uses real money. This alpha is unaudited. Use a disposable wallet.").foregroundStyle(.orange)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -182,7 +209,7 @@ struct NetworkSettings: View {
         }.padding(26).frame(width: 500).fixedSize(horizontal: false, vertical: true)
             .onAppear {
                 chain = wallet.chain
-                endpoint = chain.onions[0]
+                endpoint = chain.preferredOnion
                 port = String(chain.localPort)
                 switch wallet.route {
                 case .tor(let node): endpoint = node
@@ -191,6 +218,15 @@ struct NetworkSettings: View {
                 }
             }
     }
+}
+
+// Match the bytes Monero receives, including spaces and Unicode normalization.
+func passwordIssue(_ password: String, confirmation: String) -> String? {
+    if password.isEmpty { return "Enter a wallet password." }
+    if password.contains("\0") { return "Remove the null character from the password." }
+    if confirmation.isEmpty { return "Confirm your wallet password." }
+    if !password.utf8.elementsEqual(confirmation.utf8) { return "Passwords don’t match." }
+    return nil
 }
 
 struct Setup: View {
@@ -209,12 +245,22 @@ struct Setup: View {
     @ViewState private var date = Date()
     var recovering: Bool { wallet.screen == .recover }
     var words: [Substring] { phrase.split(whereSeparator: \.isWhitespace) }
-    var ready: Bool {
-        guard Vault.validName(name), password.count >= 12, password.utf8.elementsEqual(confirm.utf8) else { return false }
-        if !recovering { return true }
-        guard byDate || height.isEmpty || UInt64(height) != nil else { return false }
-        if keys { return !address.isEmpty && view.count == 64 && (spend.isEmpty || spend.count == 64) }
-        return [12, 13, 16, 24, 25].contains(words.count)
+    var issue: String? {
+        if name.isEmpty { return "Enter a wallet name." }
+        if !Vault.validName(name) { return EngineError.invalidName.localizedDescription }
+        if recovering {
+            if keys {
+                if address.trimmed.isEmpty { return "Enter your primary address." }
+                if view.count != 64 { return "Enter the 64-character private view key." }
+                if !spend.isEmpty && spend.count != 64 { return "Enter a 64-character spend key or leave it blank." }
+            } else if !RecoveryFormat.accepts(wordCount: words.count) {
+                return "Enter 16 Polyseed words or 24 or 25 Monero words."
+            }
+            if !byDate && !height.isEmpty && UInt64(height) == nil {
+                return "Enter a numeric block height or leave it blank."
+            }
+        }
+        return passwordIssue(password, confirmation: confirm)
     }
 
     var body: some View {
@@ -232,20 +278,23 @@ struct Setup: View {
                         Text(recovering ? "Restore wallet" : "Create wallet").font(.system(size: 29, weight: .semibold))
                         Field("Wallet name · visible on this Mac") {
                             TextField("Personal", text: $name).entry()
-                            if !name.isEmpty && !Vault.validName(name) { Text(EngineError.invalidName.localizedDescription).foregroundStyle(.orange) }
                         }
                         if recovering { recoveryFields }
-                        Field("Password · at least 12 characters") {
+                        Field("Wallet password") {
                             SecureField("New wallet password", text: $password).entry()
                             SecureField("Confirm password", text: $confirm).entry()
-                            if !confirm.isEmpty && !confirm.utf8.elementsEqual(password.utf8) { Text("Passwords don’t match.").foregroundStyle(.orange) }
                         }
-                        Text("Your password encrypts this wallet on disk. Only a recovery phrase or keys can recover a lost password.")
+                        Text("Your password encrypts this wallet on disk. Choose a unique one and keep an offline backup.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 6).padding(.horizontal, 1)
                 }.scrollIndicators(.automatic)
                 HStack {
-                    if wallet.busy { ProgressView().controlSize(.small); Text(wallet.progress) }
+                    if wallet.busy {
+                        ProgressView().controlSize(.small)
+                        Text(wallet.progress)
+                    } else if let issue {
+                        Text(issue).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer()
                     Button(recovering ? "Restore offline" : "Create and back up") {
                         var enrollment: Enrollment = .new
@@ -256,7 +305,7 @@ struct Setup: View {
                         }
                         wallet.open(name, password: password, enrollment: enrollment)
                         password = ""; confirm = ""; phrase = ""; offset = ""; view = ""; spend = ""
-                    }.buttonStyle(ActionStyle()).disabled(!ready || wallet.busy)
+                    }.buttonStyle(ActionStyle()).disabled(issue != nil || wallet.busy)
                 }
             }.frame(maxWidth: 530).padding(38).frame(maxWidth: .infinity)
         }
@@ -272,7 +321,7 @@ struct Setup: View {
             SecureField("Private view key", text: $view).entry()
             SecureField("Private spend key · leave blank for view-only", text: $spend).entry()
         } else {
-            Field("Monero words or 16-word Feather Polyseed · \(words.count) entered") {
+            Field("16-word Polyseed or 24/25-word Monero phrase · \(words.count) entered") {
                 SecureField("Recovery phrase", text: $phrase).entry()
                 SecureField("Seed offset, if originally used", text: $offset).entry()
                 if !offset.isEmpty {

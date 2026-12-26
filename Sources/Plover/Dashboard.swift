@@ -47,6 +47,7 @@ struct Dashboard: View {
                 HStack(spacing: 16) {
                     Text(wallet.page.rawValue).font(.system(size: 26, weight: .semibold)).tracking(-0.55)
                     Spacer()
+                    if wallet.page != .overview && wallet.syncing { ScanStatus(compact: true) }
                     if wallet.busy { ProgressView().controlSize(.small) }
                     if wallet.watchOnly { Text("View-only").fontWeight(.medium).foregroundStyle(.orange) }
                     Button { wallet.hidden.toggle() } label: {
@@ -55,12 +56,12 @@ struct Dashboard: View {
                     Button { wallet.lock() } label: { Image(systemName: "lock") }.help("Lock wallet (⌘L)")
                 }.font(.system(size: 16)).buttonStyle(.plain)
                     .padding(.horizontal, 32).padding(.top, 43).padding(.bottom, 21)
-                if wallet.syncError {
+                if wallet.syncError && !wallet.syncing && wallet.page != .overview {
                     HStack {
                         Label("Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle")
                         Spacer()
                         Button("Change node") { wallet.networkSheet = true }
-                        Button("Retry") { wallet.refresh() }.disabled(wallet.syncing)
+                        Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
                     }.padding(.horizontal, 30).padding(.bottom, 12).foregroundStyle(.orange)
                 }
                 Group {
@@ -118,6 +119,125 @@ extension WalletAccount {
     var title: String { label.isEmpty ? "Account \(id)" : label }
 }
 
+private struct ScanStatus: View {
+    @EnvironmentObject var wallet: WalletModel
+    var compact = false
+
+    var body: some View {
+        Group {
+            if wallet.route == .offline {
+                HStack {
+                    Label("Offline · showing saved balances", systemImage: "wifi.slash")
+                    Spacer()
+                    Text("Saved height \(wallet.height.formatted())")
+                }.foregroundStyle(.secondary)
+            } else {
+                // Re-evaluate stalled scans even when there are no updates from the wallet.
+                TimelineView(.periodic(from: .now, by: 10)) { tick in
+                    if compact {
+                        scanning.frame(maxWidth: 190).help("See Overview for scan details.")
+                    } else {
+                        VStack(spacing: 7) {
+                            HStack(spacing: 12) {
+                                if wallet.syncing {
+                                    scanning
+                                } else {
+                                    status(at: tick.date)
+                                    Spacer()
+                                }
+                                if wallet.syncError && !wallet.syncing {
+                                    Button("Change node") { wallet.networkSheet = true }
+                                    Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
+                                } else {
+                                    Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                                        .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing)
+                                        .accessibilityLabel("Refresh").help("Refresh (⌘R)")
+                                }
+                            }.frame(minHeight: 20)
+                            heights
+                        }
+                    }
+                }
+            }
+        }.font(.callout).monospacedDigit().lineLimit(1)
+    }
+
+    @ViewBuilder private func status(at date: Date) -> some View {
+        if wallet.syncError {
+            Label("Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        } else if let last = wallet.lastScan {
+            let stamp = last.formatted(date: .omitted, time: .standard)
+            if let head = wallet.scanProgress.head, head < wallet.height {
+                Label("Node behind wallet · scanned at \(stamp)", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            } else if date.timeIntervalSince(last) > 120 || (wallet.scanProgress.remaining ?? 0) > 0 {
+                Label("Balances may be stale · scanned at \(stamp)", systemImage: "clock.badge.exclamationmark")
+                    .foregroundStyle(.orange)
+            } else if wallet.scanProgress.head == nil {
+                Label("Scanned at \(stamp)", systemImage: "clock").foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Synced with node · \(stamp)")
+            }
+        } else {
+            Label("Waiting for sync", systemImage: "clock").foregroundStyle(.secondary)
+        }
+    }
+
+    private var heights: some View {
+        let scan = wallet.scanProgress
+        return HStack {
+            if let head = scan.head {
+                if scan.isEstimate {
+                    Text("Scanned \(wallet.height.formatted()) / ~\(head.formatted()) estimated")
+                        .help("Based on an offline checkpoint and 2 minutes per block until the node reports its height.")
+                } else {
+                    Text("Scanned \(wallet.height.formatted()) / \(head.formatted()) reported by node")
+                        .help("The selected node reports its height. A node can be behind the network.")
+                }
+                Spacer()
+                if let left = scan.remaining, head >= wallet.height {
+                    Text(scan.isEstimate ? "About \(left.formatted()) blocks left" : left == 1 ? "1 block left" : "\(left.formatted()) blocks left")
+                }
+            } else {
+                Text("Scanned height \(wallet.height.formatted())")
+                Spacer()
+                Text(wallet.syncing ? "Checking node height…" : "Node height unavailable")
+            }
+        }.foregroundStyle(.secondary)
+    }
+
+    private var scanning: some View {
+        let scan = wallet.scanProgress
+        let stalled = scan.stalled
+        let finishing = scan.remaining == 0
+        return HStack(spacing: 9) {
+            Text(stalled ? "Scan stalled" : finishing ? "Finishing scan" : "Scanning")
+                .fontWeight(.medium).foregroundStyle(stalled ? Color.orange : Color.primary)
+            ProgressView(value: scan.fraction).progressViewStyle(.linear).controlSize(.small)
+                .tint(stalled ? .orange : .ember).accessibilityLabel("Current wallet scan")
+                .help("Progress from the start of this scan to the height reported by the selected node.")
+            if let fraction = scan.fraction {
+                Text(fraction, format: .percent.precision(.fractionLength(1)).rounded(rule: .down))
+                    .fontWeight(.medium)
+            }
+            if !compact && !finishing {
+                Text(stalled ? "Waiting for progress" : estimate(scan.eta)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func estimate(_ seconds: TimeInterval?) -> String {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return "Estimating…" }
+        if seconds < 60 { return "Under a minute left" }
+        if seconds > 604_800 { return "Over a week left" }
+        let time = Duration.seconds(seconds).formatted(.units(
+            allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2))
+        return "About \(time) left"
+    }
+}
+
 struct Overview: View {
     @EnvironmentObject var wallet: WalletModel
     @ViewState private var query = ""
@@ -135,25 +255,7 @@ struct Overview: View {
     var body: some View {
         VStack(spacing: 17) {
             balance
-            HStack {
-                if wallet.route == .offline {
-                    Label("Offline · showing saved balances", systemImage: "wifi.slash")
-                } else if wallet.syncing {
-                    ProgressView().controlSize(.mini)
-                    Text("Scanning the chain…")
-                } else if let time = wallet.lastScan, !wallet.syncError {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("Scanned at \(time.formatted(date: .omitted, time: .standard))")
-                } else {
-                    Text("Waiting for sync")
-                }
-                Spacer()
-                Text("Block \(wallet.height.formatted())").monospacedDigit()
-                if wallet.route != .offline {
-                    Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing).help("Refresh (⌘R)")
-                }
-            }.font(.callout).foregroundStyle(.secondary)
+            ScanStatus()
             if wallet.watchOnly {
                 Text("A view-only balance may include spent outputs until key images are available.")
                     .font(.callout).foregroundStyle(.secondary)

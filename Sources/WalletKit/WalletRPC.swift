@@ -1,5 +1,21 @@
 import Foundation
 
+extension WalletAddress {
+    public var isUnassigned: Bool { id != 0 && !used && label.isEmpty }
+}
+
+public enum RecoveryFormat {
+    public static func accepts(wordCount: Int) -> Bool {
+        wordCount == 16 || isMonero(wordCount: wordCount)
+    }
+
+    // The bundled RPC accepts full-length Monero phrases with or without
+    // the checksum word. Plover converts Polyseed before calling it.
+    fileprivate static func isMonero(wordCount: Int) -> Bool {
+        wordCount == 24 || wordCount == 25
+    }
+}
+
 // The wire format follows monero-project/monero's wallet_rpc_server_commands_defs.h.
 // RPC fields that can trigger DNS alias resolution are always validated first.
 extension WalletRPC {
@@ -28,7 +44,7 @@ extension WalletRPC {
                               height: UInt64, offset: String = "") async throws {
         try credentials(name, password)
         let words = seed.split(whereSeparator: \.isWhitespace)
-        guard [12, 13, 24, 25].contains(words.count), !seed.contains("\0"), !offset.contains("\0") else {
+        guard RecoveryFormat.isMonero(wordCount: words.count), !seed.contains("\0"), !offset.contains("\0") else {
             throw WalletRPCError.badSeed
         }
         do {
@@ -160,6 +176,19 @@ extension WalletRPC {
         struct Result: Decodable { let addresses: [WalletAddress] }
         let result: Result = try await call("get_address", ["account_index": account])
         return result.addresses
+    }
+
+    /// Keep ten receiving choices in each account, including older wallets
+    /// that started with only one. A label may reserve an address for a payer
+    /// before a payment arrives. Never count those or index zero as fresh.
+    public func receivingAddresses(account: UInt32) async throws -> [WalletAddress] {
+        let list = try await addresses(account: account)
+        let available = list.lazy.filter(\.isUnassigned).prefix(10).count
+        guard available < 10 else { return list }
+        // wallet2 derives the entire batch locally, even while offline.
+        try await perform("create_address", ["account_index": account, "count": 10 - available, "label": ""])
+        try await store()
+        return try await addresses(account: account)
     }
 
     @discardableResult

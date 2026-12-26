@@ -7,6 +7,10 @@ enum PolyseedTests {
     // pbkdf2_dummy1 and pbkdf2_dummy2's exact bytes, then standard Electrum
     // English encoding. The English vector also runs through wallet RPC.
     static let english = "raven tail swear infant grief assist regular lamp duck valid someone little harsh puppy airport language"
+    // Monero's query_key returns the mnemonic for its canonical spend key.
+    // The public PBKDF2 vector, reduced modulo the Ed25519 subgroup order
+    // as a little-endian integer, then encoded with the same English list.
+    static let englishCanonical = "egotistic hamburger hesitate february alpine spiders also directed salads eluded ourselves lesson reheat gasp always website gigantic website incur mechanic dating upwards vapidly vary eluded"
     private static let spanish = "eje fin parte célebre tabú pestaña lienzo puma prisión hora regalo lengua existir lápiz lote sonoro"
 
     static func run() throws {

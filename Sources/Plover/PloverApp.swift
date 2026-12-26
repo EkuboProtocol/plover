@@ -14,6 +14,8 @@ struct PloverApp: App {
     init() {
         umask(0o077)
         signal(SIGPIPE, SIG_IGN)
+        var core = rlimit(rlim_cur: 0, rlim_max: 0)
+        _ = setrlimit(RLIMIT_CORE, &core)
         UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false,
                                                   "NSAutomaticSpellingCorrectionEnabled": false,
                                                   "NSAutomaticTextReplacementEnabled": false])

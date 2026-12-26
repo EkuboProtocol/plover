@@ -4,7 +4,23 @@ public enum Chain: String, CaseIterable, Sendable {
     case main = "Mainnet", stage = "Stagenet"
 
     public var onions: [String] { self == .main ? Snapshot.mainOnions : Snapshot.stageOnions }
+    // Explicit choice from the bundled catalog. A failed session never
+    // silently changes node operators or routes.
+    public var preferredOnion: String {
+        if self == .stage, let stage = onions.first(where: { $0.hasPrefix("plowsoffjexmxalw") }) { return stage }
+        return onions[0]
+    }
     public var localPort: UInt16 { self == .main ? 18081 : 38081 }
+    /// A display-only fallback during header download. Ignore old catalogs
+    /// and implausible clocks. Never use this to set recovery or spend heights.
+    public func estimatedHead(on date: Date = Date()) -> UInt64? {
+        let pairs = self == .main ? Snapshot.mainCheckpoints : Snapshot.stageCheckpoints
+        guard pairs.count >= 2 else { return nil }
+        let age = date.timeIntervalSince1970 - Double(pairs[pairs.count - 2])
+        guard age >= 0, age < 365 * 86_400 else { return nil }
+        return pairs[pairs.count - 1] + UInt64(age / 120)
+    }
+
     /// Round down and add a week of headroom. Never extrapolate beyond a
     /// checkpoint, even if the local clock is wrong.
     public func restoreHeight(on date: Date) -> UInt64 {

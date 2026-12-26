@@ -161,6 +161,10 @@ enum Regtest {
         try node.generate(90, to: sender)
         try await client.refresh()
         try require(try await client.balance(account: 0).unlockedBalance > XMR.scale, "No unlocked test funds.")
+        for _ in 0..<20 where client.reportedNodeHeight == nil { try await Task.sleep(for: .milliseconds(50)) }
+        try require(client.reportedNodeHeight == 91 && signer.reportedNodeHeight == nil,
+                    "The scan did not report the fake chain’s node height.")
+        print("OK   Existing block response exposed height 91, offline signer has no node head")
         let coins = try await client.outputs(account: 0)
         guard let coin = coins.first(where: { $0.unlocked && !$0.spent }) else {
             throw CheckFailure(errorDescription: "Expected an unlocked output.")

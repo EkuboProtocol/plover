@@ -6,17 +6,19 @@ import WalletKit
 // a private scratch vault and the helpers inside the actual packaged app.
 @main struct InterfaceChecks {
     @MainActor static func main() async {
+        setbuf(stdout, nil)
         _ = NSApplication.shared
         umask(0o077)
         let base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let directory = base.appendingPathComponent(".build/check-\(UUID())")
-        let runtime = base.appendingPathComponent("dist/Plover.app/Contents/Resources/runtime/bin")
+        let bundle = ProcessInfo.processInfo.environment["PLOVER_TEST_BUNDLE"] ?? "dist/Plover.app"
+        let runtime = URL(fileURLWithPath: bundle, relativeTo: base).appendingPathComponent("Contents/Resources/runtime/bin")
         let wallet = WalletModel(storage: directory, runtime: runtime)
         do {
             try await exercise(wallet)
             await wallet.quit()
             try FileManager.default.removeItem(at: directory)
-            print("OK   Packaged helpers, backup, restore, unlock, fresh subaddress and locking")
+            print("OK   Packaged helpers, backup, restore, unlock, ten fresh subaddresses and locking")
         } catch {
             await wallet.quit()
             try? FileManager.default.removeItem(at: directory)
@@ -36,37 +38,90 @@ import WalletKit
                 throw EngineError.unavailable
             }
         }
+        guard wallet.chain == .stage, wallet.route == .tor(Chain.stage.preferredOnion) else { throw EngineError.route }
         try await render(wallet, "welcome")
         wallet.chain = .stage
         wallet.route = .offline
-        let password = UUID().uuidString
+        let password = "x"
+        guard passwordIssue(password, confirmation: password) == nil,
+              passwordIssue("", confirmation: "") != nil,
+              passwordIssue(password, confirmation: "y") != nil,
+              passwordIssue("é", confirmation: "e\u{301}") != nil else { throw WalletRPCError.invalidPassword }
+        guard (0...30).filter({ RecoveryFormat.accepts(wordCount: $0) }) == [16, 24, 25] else {
+            throw WalletRPCError.badSeed
+        }
         wallet.open("Daily", password: password, enrollment: .new)
         try await idle()
         let seed = wallet.backup
         guard wallet.screen == .backup, seed.split(separator: " ").count == 25 else { throw EngineError.files }
         await wallet.quit()
         guard wallet.backup.isEmpty, wallet.rpc == nil else { throw EngineError.engine }
+        try await render(wallet, "unlock")
         let first = clock.now
         wallet.open("Daily", password: password)
         try await idle()
         print("Offline unlock including process launch, TLS and first account read took \(first.duration(to: clock.now))")
-        guard wallet.screen == .wallet, !wallet.watchOnly, let primary = wallet.addresses.first?.address,
-              let last = wallet.addresses.last, last.id > 0, !last.used else { throw EngineError.files }
+        let receiving = wallet.addresses.filter(\.isUnassigned)
+        guard wallet.screen == .wallet, !wallet.watchOnly, let primary = wallet.addresses.first(where: { $0.id == 0 })?.address,
+              wallet.addresses.count == 11, receiving.count == 10,
+              Set(receiving.map(\.id)) == Set(UInt32(1)...10),
+              Set(wallet.addresses.map(\.address)).count == 11 else { throw EngineError.files }
         for page in Page.allCases {
             wallet.page = page
             try await render(wallet, page.rawValue)
         }
+        if CommandLine.arguments.contains("--preview") {
+            // Render deterministic scan progress on an offline, disposable wallet.
+            wallet.page = .overview
+            let saved = wallet.height
+            wallet.route = .tor(Chain.stage.preferredOnion)
+            wallet.syncing = true
+            let now = ProcessInfo.processInfo.systemUptime
+            for i in 0...3 {
+                wallet.height = 1_800_000 + UInt64(i * 2000)
+                wallet.scanProgress.observe(scanned: wallet.height, head: 1_820_000, now: now - Double(3 - i) * 12)
+            }
+            try await render(wallet, "progress")
+            wallet.route = .offline
+            wallet.height = saved
+        }
         await wallet.quit()
+        guard wallet.scanProgress.head == nil else { throw EngineError.engine }
         wallet.open("Restored", password: password, enrollment: .words(seed, "", nil))
         try await idle()
         wallet.open("Restored", password: password)
         try await idle()
-        guard wallet.addresses.first?.address == primary, !wallet.watchOnly else { throw EngineError.files }
+        guard wallet.addresses.first(where: { $0.id == 0 })?.address == primary, !wallet.watchOnly,
+              wallet.addresses.filter(\.isUnassigned).map(\.address) == receiving.map(\.address) else {
+            throw EngineError.files
+        }
         await wallet.quit()
         let files = try FileManager.default.contentsOfDirectory(atPath: wallet.vault.folder(.stage).path)
         guard !files.contains(where: { $0.hasSuffix(".address.txt") }) else { throw EngineError.files }
         let next = WalletModel(storage: wallet.vault.root, runtime: wallet.binaries)
         guard next.chain == .stage, next.route == .offline, next.names.count == 2 else { throw EngineError.files }
+        func restore(_ name: String, _ words: String, offset: String = "") async throws -> (address: String, backup: String) {
+            wallet.open(name, password: password, enrollment: .words(words, offset, nil))
+            try await idle()
+            wallet.open(name, password: password)
+            try await idle()
+            guard wallet.screen == .wallet, !wallet.watchOnly, let client = wallet.rpc,
+                  let address = wallet.addresses.first(where: { $0.id == 0 })?.address else {
+                throw EngineError.files
+            }
+            let backup = try await client.seed()
+            await wallet.quit()
+            return (address, backup)
+        }
+        // The RPC transport phrase carries the full Polyseed output. A backup
+        // encodes Monero's reduced spend key, including any applied seed offset.
+        let plain = try await restore("Feather", PolyseedTests.english)
+        guard plain.backup == PolyseedTests.englishCanonical else { throw WalletRPCError.badSeed }
+        let offset = try await restore("Offset", PolyseedTests.english, offset: "fixture")
+        guard plain.address != offset.address else { throw WalletRPCError.badSeed }
+        let exported = try await restore("Exported", offset.backup)
+        guard exported.address == offset.address else { throw WalletRPCError.badSeed }
+        print("OK   One-character password, confirmation, 16-word Polyseed and offset backup recovery")
         if CommandLine.arguments.contains("--onion-restore") {
             // Exercise the actual UI model, including the offline-only restore
             // and re-open, against a second catalog node. Use a recent mainnet
@@ -86,27 +141,41 @@ import WalletKit
             while wallet.lastScan == nil && !wallet.syncError && start.duration(to: clock.now) < .seconds(240) {
                 try await Task.sleep(for: .milliseconds(300))
             }
-            guard wallet.lastScan != nil, wallet.height > 3_836_470, wallet.canSpend else { throw EngineError.route }
+            guard wallet.lastScan != nil, wallet.height > 3_836_470, wallet.scanProgress.head != nil, wallet.canSpend else { throw EngineError.route }
             print("OK   App completed an onion scan through mainnet block \(wallet.height)")
             await wallet.quit()
         }
-        if CommandLine.arguments.contains("--tor") {
+        if CommandLine.arguments.contains("--tor") || CommandLine.arguments.contains("--stage-tor") {
+            let chain: Chain = CommandLine.arguments.contains("--stage-tor") ? .stage : .main
             let network = Backend(binaries: wallet.binaries, vault: wallet.vault)
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(540))
+                await network.stop()
+            }
+            defer { timeout.cancel() }
             do {
                 print("Starting packaged Tor and Monero helpers")
-                let client = try await network.start(chain: .main, route: .tor(Chain.main.onions[0]))
+                let client = try await network.start(chain: chain, route: .tor(chain.preferredOnion))
                 print("Creating disposable wallet with live node height")
                 try await client.createWallet(name: "Disposable", password: UUID().uuidString)
                 print("Starting chunked refresh")
                 try await client.autoRefresh(true, period: 12)
-                try await Task.sleep(for: .seconds(2))
-                print("Reading height during background scan")
-                _ = try await client.height()
+                for _ in 0..<200 {
+                    try await Task.sleep(for: .seconds(2))
+                    let scanned = try await client.height()
+                    if let head = client.reportedNodeHeight {
+                        print("Test scan at \(scanned) of \(head)")
+                        if scanned >= head { break }
+                    } else {
+                        print("Test scan at \(scanned), waiting for a node head")
+                    }
+                }
                 print("Ending chunked refresh")
                 try await client.autoRefresh(false)
                 print("Confirming current height")
                 try await client.refresh()
-                guard try await client.height() > 3_000_000 else { throw EngineError.route }
+                guard try await client.height() > 1_000_000, let head = client.reportedNodeHeight else { throw EngineError.route }
+                print("OK   \(chain.rawValue) node reported height \(head)")
                 print("Closing wallet")
                 try await client.closeWallet()
                 await network.stop()

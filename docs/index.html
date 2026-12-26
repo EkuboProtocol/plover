@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Plover • Monero wallet for Mac</title>
+  <meta name="description" content="Plover is an open-source Monero wallet for Apple silicon Macs. Set up offline, then sync through Tor or a local node. This alpha is for testing on Stagenet.">
+  <link rel="icon" type="image/svg+xml" href="plover.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <div class="coast">
+      <header class="wrap">
+        <div class="wordmark"><img src="plover.svg" width="40" height="40" alt="">Plover</div>
+        <nav aria-label="Project">
+          <a href="https://github.com/moodysalem/plover/blob/main/SECURITY.md">Privacy</a>
+          <a href="https://github.com/moodysalem/plover">GitHub<svg class="arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
+        </nav>
+      </header>
+
+      <section class="intro wrap" aria-labelledby="headline">
+        <h1 id="headline">Monero for Mac<span>.</span></h1>
+        <p class="summary">Plover is an open-source wallet built for macOS. Create or restore a wallet offline, then sync over Tor or connect to your own local node.</p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/moodysalem/plover/releases/tag/v0.1.1">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+            Get the alpha
+          </a>
+          <a href="https://github.com/moodysalem/plover/blob/main/docs/VERIFY.md">Verify the DMG<svg class="arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg></a>
+        </div>
+        <p class="platform">v0.1.1 &nbsp;·&nbsp; Apple silicon &nbsp;·&nbsp; macOS 14 or later</p>
+        <p class="caution"><strong>Test on Stagenet only.</strong> Mainnet is enabled. Keep real funds and existing recovery words out of this unaudited alpha.</p>
+      </section>
+    </div>
+
+    <section class="details wrap" aria-label="Before you start">
+      <div>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" height="17" width="26" rx="3"/><path d="M16 22v5m-6 0h12m-11-13 3 3 7-7"/></svg>
+        <h2>Check the build</h2>
+        <p>The app and DMG have Apple Development signatures and no notarization. Gatekeeper rejected both in distribution tests.</p>
+        <a href="https://github.com/moodysalem/plover/blob/main/docs/VERIFY.md">Verification guide</a>
+      </div>
+      <div>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2c3 3 7 5 11 5v8c0 7-5 11-11 15C10 26 5 22 5 15V7c4 0 8-2 11-5Z"/><rect x="12" y="14" width="8" height="7" rx="1.5"/><path d="M13.5 14v-2a2.5 2.5 0 0 1 5 0v2"/></svg>
+        <h2>Know what’s visible</h2>
+        <p>Remote sync uses onion nodes through Tor, with no direct fallback. A node can still observe timing and scan ranges.</p>
+        <a href="https://github.com/moodysalem/plover/blob/main/SECURITY.md">Privacy model</a>
+      </div>
+      <div>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m9 9-7 7 7 7m14-14 7 7-7 7M19 4l-6 24"/></svg>
+        <h2>Read the source</h2>
+        <p>Plover pairs SwiftUI with Monero’s wallet engine. Inspect the code, review the dependencies or build it on your Mac.</p>
+        <a href="https://github.com/moodysalem/plover/tree/v0.1.1">Source for v0.1.1</a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <span>Plover is independent of the Monero, Feather and Tor projects.</span>
+    <a href="https://github.com/moodysalem/plover/blob/main/LICENSE">GPL-3.0-only</a>
+  </footer>
+</body>
+</html>

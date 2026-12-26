@@ -2,16 +2,23 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.0 is an unaudited development release.** Mainnet is enabled. Use Stagenet or disposable wallets for evaluation. An independent review is needed before trusting this release with funds. Read the [privacy model](SECURITY.md) before using it.
+**0.1.1 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+
+## System requirements
+
+* Apple silicon (arm64) and macOS 14 Sonoma or later. The binary targets 14.0. Testing has been on macOS 27.3.1 only. No Intel build.
+* The installed app takes about 42 MiB. Allow additional space for wallet history, Tor state and any exports. A local blockchain is optional and needs its own storage.
+* The Mac must provide the system security frameworks, libcurl, `/usr/bin/openssl` and `/usr/bin/sandbox-exec`. If isolation cannot start, the wallet cannot unlock. No Homebrew packages or separate Tor installation are needed to run the app.
+* Sync requires internet access that permits Tor, or your own Monero node on this Mac. Setup and recovery run offline. Set up Mac authentication for sending, revealing keys and optional Keychain unlock. Touch ID is optional.
 
 ![Plover welcome screen](docs/welcome.png)
 
 ## First use
 
-1. Open the network menu at the top right. Choose **Stagenet** to test without monetary value. Select **Offline**, **Tor**, or **Local node**.
-2. Create a wallet with a unique password. Write down the 25 words in order, check the requested words, and keep the backup offline. Wallet names appear in local filenames.
-3. Unlock the wallet. A remote connection always uses a v3 onion node through Tor. A local connection only reaches the selected port on 127.0.0.1. After relaunch, existing wallets start in Offline mode. The network menu lets you opt back in. Switching wallets also resets the connection to Offline.
-4. Use **Receive** for a new subaddress and optional payment QR code. Check **Overview** for the last scan time. If sync stalls, lock and choose another onion node, or run your own local node.
+1. A new installation starts on **Stagenet**, which has no monetary value. Check the network shown at the top right before creating or restoring a wallet. The network menu offers **Offline**, **Tor**, or **Local node**.
+2. Create a wallet with a unique password. Plover accepts any nonempty password without a null character. Short passwords give little protection against guessing. Write down the 25 words in order, check the requested words, and keep the backup offline. Wallet names appear in local filenames.
+3. Unlock with **Sync over Tor** for remote sync, or **Offline** for saved balances. Plover connects to a v3 onion node through its own Tor client. The local-node option only reaches a selected port on 127.0.0.1. Existing wallets reopen offline after relaunch or a wallet switch. Saving the password in the local Mac Keychain is optional. You can remove it in Settings.
+4. Watch **Overview** for the scan height, node head, blocks left and estimated time. Wait for sync before sharing an address. Use a new subaddress per payer in **Receive**. Copying an unlabelled address or request reserves it locally. Choose **Mark shared** after showing its QR code. **All** includes primary and used addresses.
 5. Verify every recipient, net amount and fee before confirming a payment. An interrupted submission can still succeed. Check the transaction ID before retrying.
 
 Press **⌘L** to lock, **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
@@ -20,20 +27,22 @@ Press **⌘L** to lock, **⇧⌘H** to conceal amounts, **⌘R** to refresh, and
 
 | Area | Included |
 | --- | --- |
-| Recovery | Monero mnemonics, unencrypted 16-word Feather Polyseed, optional seed offset, primary address with private keys, and view-only wallets |
-| Accounts | Separate accounts and labeled subaddresses, new unused receiving address, local contacts and notes |
+| Recovery | 24- or 25-word Monero mnemonics, unencrypted 16-word Feather Polyseed, optional seed offset, primary address with private keys, and view-only wallets |
+| Accounts | Separate accounts, ten unassigned receiving subaddresses per account, local labels, contacts and notes |
 | Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, reviewed transactions and Mac authentication |
 | Activity | Search, direction filters, confirmations, transaction IDs, local transaction notes, local CSV export and blockchain rescan |
 | Advanced | Freeze or thaw unspent outputs, sign and verify messages, generate and check payment and spend proofs, and offline file signing |
 | Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Automatic lock on inactivity, screen lock, sleep and optionally minimize |
 
-![Plover activity screen using a disposable offline wallet](docs/overview.png)
+![Plover scan display using simulated progress on a disposable wallet](docs/overview.png)
+
+The progress bar covers the current scan. The ETA uses recent scan speed and ignores the first jump over pre-restore blocks. It warms up over several height samples, disappears on stalls and can change as block sizes or Tor performance vary. During initial header download a provisional target may be shown as **estimated**. It uses the latest bundled checkpoint, the local clock and two minutes per block. The selected node’s reported head replaces this estimate as soon as available. The node can be behind or wrong. Change nodes from the connection menu if necessary. Plover does not ask another server to verify the height.
 
 ### Recovery from Feather
 
 Keep the original backup. Choose the network first. Enter a restore height or date **before** the first payment. An empty height uses the embedded birthday for Polyseed or scans from genesis for a classic phrase. A height that is too high can hide payments. A different seed offset produces a different wallet. Compare the primary address with a known address before use. The password used to encrypt the local wallet is separate from the seed offset.
 
-Plover derives the equivalent Monero mnemonic for a recovered Polyseed. The original words, offset, labels and contacts cannot be reconstructed from that mnemonic. Original Feather files are never modified. Do not copy a live wallet's files between running wallet apps.
+Plover derives an equivalent 25-word Monero mnemonic for a recovered Polyseed. An exported mnemonic already incorporates any applied offset. Leave the offset field empty when restoring the export. When using the original words, enter the original offset. The original words, offset, labels and contacts cannot be reconstructed from that mnemonic. Original Feather files are never modified. Do not copy a live wallet's files between running wallet apps.
 
 ### Offline signing
 
@@ -61,10 +70,12 @@ The build stages verified Apple Silicon components in `.cache/runtime/bin`, pack
 scripts/prepare-runtime.sh
 swift run WalletChecks
 scripts/check-interface.sh
+python3 Tests/GuardianChecks.py
+scripts/check-keychain.sh
 codesign --verify --deep --strict --verbose=2 dist/Plover.app
 ```
 
-The standard checks use isolated wallets and loopback sockets. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
+The standard checks use isolated wallets and loopback sockets. The optional Keychain check adds and removes a single disposable item and simulates the authentication decision. It does not exercise a physical Touch ID sensor. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
 
 ```sh
 scripts/prepare-monero.sh --test-daemon
@@ -73,7 +84,7 @@ swift run WalletChecks --regtest
 
 The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. The test daemon is never bundled.
 
-The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
+The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
 ### Blood and upstream sources
 
@@ -83,6 +94,10 @@ The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet 
 * [SwiftUI application](Sources/Plover) owns presentation, session state and user confirmation.
 * [Seed bridge](Sources/SeedBridge) wraps the Polyseed revision used by Feather with system normalization and CommonCrypto.
 * [Third-party notices](ThirdParty) identify the upstream source releases, licenses and verification material. Build scripts pin both hashes and signing keys. Verify the fingerprints independently before trusting a checkout.
+
+## Distribution
+
+See the [verification and release guide](docs/VERIFY.md) and [Pages setup](docs/PAGES.md). The [static site](docs/index.html) is self-contained.
 
 ## License
 

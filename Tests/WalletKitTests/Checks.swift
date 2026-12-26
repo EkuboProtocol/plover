@@ -15,6 +15,8 @@ func require(_ condition: Bool, _ message: String) throws {
             umask(0o077)
             try policies()
             print("OK   Endpoint restrictions, wallet paths and restore checkpoints")
+            try ScanProgressTests.run()
+            print("OK   Scan estimates, rollbacks and stale progress")
             try await PolicyTests.run()
             print("OK   macOS sandbox blocks unselected and offline connections")
             try PolyseedTests.run()

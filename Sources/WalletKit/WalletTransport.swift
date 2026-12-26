@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import CWalletTransport
+import os
 
 /// A fresh, private TLS identity for one monero-wallet-rpc process. The client pins
 /// the certificate generated here, so a different listener cannot receive a wallet
@@ -24,7 +25,12 @@ public struct WalletTLS: Sendable {
         do {
             let key = directory.appendingPathComponent("key.pem")
             let cert = directory.appendingPathComponent("cert.pem")
-            guard files.createFile(atPath: key.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            // CryptoKit creates a fresh private key in memory for this process.
+            // Monero requires a file and an X.509 certificate at startup.
+            let identity = P256.Signing.PrivateKey()
+            var encoded = Data(identity.pemRepresentation.utf8)
+            defer { encoded.resetBytes(in: encoded.indices) }
+            guard files.createFile(atPath: key.path, contents: encoded, attributes: [.posixPermissions: 0o600]) else {
                 throw WalletRPCError.identity
             }
             let config = directory.appendingPathComponent("cert.cnf")
@@ -38,28 +44,23 @@ public struct WalletTLS: Sendable {
             basicConstraints=CA:TRUE
             """.write(to: config, atomically: false, encoding: .ascii)
 
-            func openssl(_ arguments: [String]) throws -> Data {
+            func openssl(_ arguments: [String]) throws {
                 let helper = Process()
-                let output = Pipe()
                 helper.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
                 helper.currentDirectoryURL = directory
                 helper.environment = ["HOME": directory.path, "PATH": "/usr/bin:/bin", "LC_ALL": "C"]
                 helper.arguments = arguments
                 helper.standardInput = FileHandle.nullDevice
-                helper.standardOutput = output
+                helper.standardOutput = FileHandle.nullDevice
                 helper.standardError = FileHandle.nullDevice
                 try helper.run()
-                let data = try output.fileHandleForReading.readToEnd() ?? Data()
                 helper.waitUntilExit()
                 guard helper.terminationStatus == 0 else { throw WalletRPCError.identity }
-                return data
             }
-            _ = try openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
-                             "-days", "1", "-subj", "/CN=127.0.0.1", "-config", config.path,
-                             "-keyout", key.path, "-out", cert.path])
+            try openssl(["req", "-x509", "-new", "-sha256", "-days", "1", "-subj", "/CN=127.0.0.1",
+                             "-config", config.path, "-key", key.path, "-out", cert.path])
             let pem = try String(contentsOf: cert, encoding: .ascii)
-            let publicKey = try openssl(["rsa", "-in", key.path, "-pubout", "-outform", "DER"])
-            guard !publicKey.isEmpty else { throw WalletRPCError.identity }
+            let publicKey = identity.publicKey.derRepresentation
             let pin = "sha256//" + Data(SHA256.hash(data: publicKey)).base64EncodedString()
             return WalletTLS(directory: directory, certificate: pem, pin: pin)
         } catch {
@@ -137,6 +138,22 @@ public final class WalletRPC: Sendable {
         self.password = password
         self.tls = tls
         self.signingAllowed = signingAllowed
+    }
+
+    // The guardian only writes numeric node heights. Keep bounded parser state
+    // per session, including when a line is split across pipe reads.
+    private let heights = OSAllocatedUnfairLock(initialState: (value: UInt64?.none, partial: Data()))
+    public var reportedNodeHeight: UInt64? { heights.withLock { $0.value } }
+    func receiveHeights(_ chunk: Data) {
+        heights.withLock { state in
+            for byte in chunk {
+                if byte == 10 {
+                    if state.partial.count <= 10, let height = UInt64(String(decoding: state.partial, as: UTF8.self)),
+                       height > 0 { state.value = height }
+                    state.partial.removeAll(keepingCapacity: true)
+                } else if state.partial.count <= 10 { state.partial.append(byte) }
+            }
+        }
     }
 
     public func invalidate() { session.cancel() }

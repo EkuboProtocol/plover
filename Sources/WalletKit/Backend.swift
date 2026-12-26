@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// An instance can start exactly one session. Lock revokes the RPC client and
 /// closes its supervisor pipe, even if a refresh is currently blocked on Tor.
@@ -48,7 +49,14 @@ public actor Backend {
             let tls = try WalletTLS.make(in: session)
             defer { tls.removeFiles() }
             let port = try Self.availablePort()
-            let password = UUID().uuidString + UUID().uuidString
+            // One ephemeral login per engine. Never persist it or pass it in argv.
+            var random = Data(count: 32)
+            defer { random.resetBytes(in: random.indices) }
+            let status = random.withUnsafeMutableBytes {
+                SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!)
+            }
+            guard status == errSecSuccess else { throw WalletRPCError.identity }
+            let password = random.map { String(format: "%02x", $0) }.joined()
             let process = Process()
             process.executableURL = binaries.appendingPathComponent("guardian")
             process.currentDirectoryURL = session
@@ -62,15 +70,22 @@ public actor Backend {
                                  "--max-concurrency", String(min(8, ProcessInfo.processInfo.activeProcessorCount)),
                                  "--shared-ringdb-dir", ringDB.path] + tls.rpcArguments
                 + daemon.arguments + (chain == .stage ? ["--stagenet"] : [])
+                + (route == .offline ? [] : ["--log-level", "wallet.wallet2:DEBUG"])
+            let client = WalletRPC(port: port, username: "plover", password: password, tls: tls, signingAllowed: route == .offline)
+            let heights = Pipe()
+            heights.fileHandleForReading.readabilityHandler = { [weak client] handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty { handle.readabilityHandler = nil }
+                else { client?.receiveHeights(chunk) }
+            }
             let input = Pipe()
             process.standardInput = input
-            process.standardOutput = FileHandle.nullDevice
+            process.standardOutput = heights
             process.standardError = FileHandle.nullDevice
             try process.run()
             guardian = process
             lifeline = input.fileHandleForWriting
             try input.fileHandleForWriting.write(contentsOf: Data("rpc-login=plover:\(password)\n".utf8))
-            let client = WalletRPC(port: port, username: "plover", password: password, tls: tls, signingAllowed: route == .offline)
             rpc = client
             for _ in 0..<100 {
                 try Task.checkCancellation()

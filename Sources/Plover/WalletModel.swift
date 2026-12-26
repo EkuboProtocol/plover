@@ -31,7 +31,7 @@ enum Enrollment {
     @Published var screen: Screen = .welcome
     @Published var page: Page = .overview
     @Published var chain: Chain = .main
-    @Published var route: Route = .tor(Chain.main.onions[0])
+    @Published var route: Route = .tor(Chain.main.preferredOnion)
     @Published var name = ""
     @Published var failure: String?
     @Published var busy = false
@@ -39,6 +39,7 @@ enum Enrollment {
     @Published var notice: String?
     @Published var hidden = false
     @Published var syncing = false
+    @Published var scanProgress = ScanProgress()
     @Published var lastScan: Date?
     @Published var syncError = false
     @Published var backup = ""
@@ -54,6 +55,7 @@ enum Enrollment {
     @Published var pendingRecipient = ""
     @Published var sessionID = UUID()
     @Published var networkSheet = false
+    @Published private(set) var savedPassword = false
     @AppStorage("idleMinutes") var idleMinutes = 5
     @AppStorage("lockOnMinimize") var lockOnMinimize = true
     @AppStorage("concealOnOpen") var concealOnOpen = false
@@ -73,26 +75,70 @@ enum Enrollment {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         vault = Vault(root: storage ?? support.appendingPathComponent("Plover.noindex"))
         binaries = runtime ?? Bundle.main.resourceURL!.appendingPathComponent("runtime/bin")
-        if vault.names(.main).isEmpty && !vault.names(.stage).isEmpty { chain = .stage }
+        // Start the alpha with test funds on a new Mac. Preserve existing mainnet wallets.
+        if vault.names(.main).isEmpty { chain = .stage }
         name = vault.names(chain).first ?? ""
-        if !name.isEmpty { route = .offline }
+        route = name.isEmpty ? .tor(chain.preferredOnion) : .offline
     }
 
     var names: [String] { vault.names(chain) }
     var selectedAccount: WalletAccount? { accounts.first { $0.id == account } }
     var canSpend: Bool { !watchOnly && route != .offline && lastScan != nil && !syncError }
-    var hasSession: Bool { backend != nil || shutdown != nil }
+    var hasSession: Bool { backend != nil || shutdown != nil || context != nil || busy }
 
     func errorText(_ error: Error) -> String {
         switch error {
-        case is EngineError, is Polyseed.Failure, is WalletRPCError, is TorService.Failure:
+        case is EngineError, is WalletKeychain.Failure, is Polyseed.Failure, is WalletRPCError, is TorService.Failure:
             return error.localizedDescription
         case is LAError: return "Mac authentication was cancelled or unavailable."
         default: return "This operation could not be completed. Check the app and wallet folder."
         }
     }
 
-    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil) {
+    var keychain: WalletKeychain { WalletKeychain(vault: vault, chain: chain, name: name) }
+
+    func checkSavedPassword() async {
+        savedPassword = false
+        guard !name.isEmpty else { return }
+        let item = keychain
+        let saved = await item.containsPassword()
+        if !Task.isCancelled, item == keychain { savedPassword = saved }
+    }
+
+    func forgetPassword() async throws {
+        let item = keychain
+        try await item.forget()
+        if item == keychain { savedPassword = false }
+    }
+
+    func unlockFromKeychain() {
+        guard savedPassword, !busy, !hasSession, screen == .welcome else { return }
+        let item = keychain
+        let session = sessionID
+        let connection = route
+        busy = true
+        progress = "Waiting for Mac authentication…"
+        work = Task {
+            do {
+                let password = try await item.password {
+                    try await self.authenticate("Unlock your Plover wallet with the saved password")
+                }
+                try Task.checkCancellation()
+                guard session == sessionID else { return }
+                busy = false
+                progress = ""
+                guard item == keychain, connection == route, screen == .welcome else { return }
+                open(name, password: password)
+            } catch {
+                guard session == sessionID else { return }
+                busy = false
+                progress = ""
+                if !(error is CancellationError) { failure = errorText(error) }
+            }
+        }
+    }
+
+    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil, remember: Bool = false) {
         guard !busy, !hasSession else { return }
         do { try vault.validate(wallet, chain: chain, creating: enrollment != nil) }
         catch { failure = errorText(error); return }
@@ -164,6 +210,16 @@ enum Enrollment {
                     name = wallet
                     try await reload(client)
                     try Task.checkCancellation()
+                    if remember {
+                        do {
+                            try await keychain.remember(password)
+                            try Task.checkCancellation()
+                            savedPassword = true
+                        } catch {
+                            try Task.checkCancellation()
+                            failure = "Wallet unlocked, but the password couldn’t be saved to Keychain. Keep your wallet password."
+                        }
+                    }
                     hidden = concealOnOpen
                     screen = .wallet
                     startTimer()
@@ -205,6 +261,8 @@ enum Enrollment {
         lastScan = nil
         syncError = false
         syncing = false
+        scanProgress = ScanProgress()
+        savedPassword = false
         accounts = []
         addresses = []
         contacts = []
@@ -216,7 +274,7 @@ enum Enrollment {
         networkSheet = false
         screen = .welcome
         page = .overview
-        if !names.contains(name) { name = names.first ?? "" }
+        if !names.contains(name) { name = names.first ?? ""; route = .offline }
         guard let engine else { busy = false; return }
         busy = true
         shutdown = Task {
@@ -247,12 +305,7 @@ enum Enrollment {
         let id = index ?? account
         let summary = try await client.accounts()
         let total = try await client.balance(account: id)
-        var list = try await client.addresses(account: id)
-        if !list.contains(where: { $0.id > 0 && !$0.used }) {
-            _ = try await client.createAddress(account: id, label: "")
-            try await client.store()
-            list = try await client.addresses(account: id)
-        }
+        let list = try await client.receivingAddresses(account: id)
         let book = try await client.addressBook()
         var history = try await client.transfers(account: id, includePool: pool)
         let current = try await client.height()
@@ -270,6 +323,7 @@ enum Enrollment {
         contacts = book
         transfers = history
         height = current
+        if route != .offline { scanProgress.observe(scanned: current, head: client.reportedNodeHeight) }
     }
 
     func storeAndReload(_ rpc: WalletRPC, account: UInt32? = nil) async throws {
@@ -285,6 +339,10 @@ enum Enrollment {
                     if !Task.isCancelled { lock(); failure = "Connection lost. The wallet has been locked." }
                     break
                 }
+                if syncing, let reported = rpc?.reportedNodeHeight,
+                   scanProgress.isEstimate || scanProgress.head != reported {
+                    scanProgress.observe(scanned: height, head: reported)
+                }
                 if tick % 15 == 0 && !busy && !syncing { refresh() }
                 tick += 1
                 try? await Task.sleep(for: .seconds(3))
@@ -295,9 +353,16 @@ enum Enrollment {
     func refresh() {
         guard !syncing, !busy, route != .offline, let rpc else { return }
         syncing = true
+        scanProgress = ScanProgress(estimatedHead: lastScan == nil ? chain.estimatedHead() : nil)
+        scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
         let session = sessionID
         scan = Task {
-            defer { if session == sessionID { syncing = false } }
+            defer {
+                if session == sessionID {
+                    scanProgress.discardEstimate()
+                    syncing = false
+                }
+            }
             do {
                 // wallet2's automatic refresh yields between block batches.
                 // Checkpoint long restores, then explicitly confirm the tip.
@@ -309,6 +374,13 @@ enum Enrollment {
                         try await Task.sleep(for: .seconds(2))
                         let next = try await rpc.height()
                         try Task.checkCancellation()
+                        // Keep the node's display-only report separate from all
+                        // sync decisions. Completion still requires refresh().
+                        if previous <= 1 && next > 10_000 && rpc.reportedNodeHeight != nil {
+                            // A restore jumps over the pre-birthday chain.
+                            scanProgress = ScanProgress()
+                        }
+                        scanProgress.observe(scanned: next, head: rpc.reportedNodeHeight)
                         if next == previous { break }
                         previous = next
                         height = next
@@ -323,10 +395,12 @@ enum Enrollment {
                 try await rpc.store()
                 try await reload(rpc, pool: true)
                 try Task.checkCancellation()
+                scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
                 syncError = false
                 lastScan = Date()
             } catch {
                 if session == sessionID {
+                    scanProgress.observe(scanned: height, head: rpc.reportedNodeHeight)
                     syncError = true
                     try? await rpc.autoRefresh(false)
                 }
@@ -337,7 +411,7 @@ enum Enrollment {
     func authenticate(_ reason: String) async throws {
         let auth = LAContext()
         context = auth
-        defer { context = nil }
+        defer { if context === auth { context = nil } }
         guard try await auth.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
             throw CancellationError()
         }
