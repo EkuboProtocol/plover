@@ -1,0 +1,89 @@
+name: macOS alpha
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: App version from Resources/Info.plist, without a leading v
+        required: true
+        type: string
+      dry_run:
+        description: Only build and test with ad hoc signatures
+        type: boolean
+        default: true
+        required: true
+
+permissions: {}
+concurrency:
+  group: plover-macos-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+  HOMEBREW_NO_ANALYTICS: "1"
+  GH_PROMPT_DISABLED: "1"
+
+jobs:
+  checks:
+    if: >-
+      github.repository == 'moodysalem/plover' &&
+      github.event.repository.private == true &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and test disposable wallets without release secrets
+        run: scripts/release-macos.sh check
+
+  draft:
+    needs: checks
+    if: >-
+      inputs.dry_run == false &&
+      github.repository == 'moodysalem/plover' &&
+      github.event.repository.private == true &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main'
+    environment: macos-release
+    permissions:
+      contents: write
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check repository, main commit and unused version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-macos.sh preflight
+      - name: Prepare verified dependencies and compile before importing keys
+        run: scripts/release-macos.sh prepare
+      - name: Sign app, helpers and disk image with Developer ID
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/release-macos.sh sign
+      - name: Test the signed helpers without signing credentials
+        run: PLOVER_TEST_BUNDLE="$PWD/dist/Plover-$RELEASE_VERSION.app" scripts/check-interface.sh
+      - name: Notarize, staple, assess and checksum the final image
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: scripts/release-macos.sh notarize
+      - name: Remove temporary credentials on failure or cancellation
+        if: always()
+        run: scripts/release-macos.sh cleanup
+      - name: Stage a private draft prerelease at the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-macos.sh draft
