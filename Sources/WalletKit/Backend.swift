@@ -62,8 +62,10 @@ public actor Backend {
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
             let daemon = try resolved.daemon(proxy: proxy)
-            let tls = try WalletTLS.make(in: session)
+            let tls = try await WalletTLS.make(in: session)
             defer { tls.removeFiles() }
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
             let port = try Self.availablePort()
             // One ephemeral login per engine. Never persist it or pass it in argv.
             var random = Data(count: 32)

@@ -14,7 +14,17 @@ enum Regtest {
 
         let daemon = FakeChain(directory: root)
         try daemon.launch(binary: base.appendingPathComponent(".cache/testdaemon/monerod"))
-        defer { daemon.stop() }
+        do {
+            try await run(daemon, base: base, root: root)
+        } catch {
+            try daemon.stop()
+            throw error
+        }
+        try daemon.stop()
+    }
+
+    private static func run(_ daemon: FakeChain, base: URL, root: URL) async throws {
+        let files = FileManager.default
         try await daemon.waitUntilReady()
 
         // Fakechain starts the latest fork at block 1. As in Monero's own
@@ -82,9 +92,9 @@ enum Regtest {
             try server.run()
         }
 
-        func stop() {
+        func stop() throws {
             if server.isRunning { server.terminate() }
-            server.waitUntilExit()
+            try waitForTestProcess(server, timeout: .seconds(10))
         }
 
         private func call(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
@@ -105,7 +115,7 @@ enum Regtest {
             try input.fileHandleForWriting.write(contentsOf: body)
             try input.fileHandleForWriting.close()
             let response = output.fileHandleForReading.readDataToEndOfFile()
-            rpc.waitUntilExit()
+            try waitForTestProcess(rpc)
             guard rpc.terminationStatus == 0,
                   let json = try JSONSerialization.jsonObject(with: response) as? [String: Any],
                   let result = json["result"] as? [String: Any],

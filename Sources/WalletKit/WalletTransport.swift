@@ -17,7 +17,8 @@ public struct WalletTLS: Sendable {
          "--rpc-ssl-certificate", directory.appendingPathComponent("cert.pem").path]
     }
 
-    public static func make(in session: URL) throws -> WalletTLS {
+    public static func make(in session: URL) async throws -> WalletTLS {
+        try Task.checkCancellation()
         let files = FileManager.default
         let directory = session.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -44,7 +45,7 @@ public struct WalletTLS: Sendable {
             basicConstraints=CA:TRUE
             """.write(to: config, atomically: false, encoding: .ascii)
 
-            func openssl(_ arguments: [String]) throws {
+            func openssl(_ arguments: [String]) async throws {
                 let helper = Process()
                 helper.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
                 helper.currentDirectoryURL = directory
@@ -54,11 +55,20 @@ public struct WalletTLS: Sendable {
                 helper.standardOutput = FileHandle.nullDevice
                 helper.standardError = FileHandle.nullDevice
                 try helper.run()
-                helper.waitUntilExit()
-                guard helper.terminationStatus == 0 else { throw WalletRPCError.identity }
+                // Keep opening a wallet cancellable even if the helper or
+                // Foundation's process notifications stop responding.
+                defer { if helper.isRunning { helper.terminate() } }
+                let deadline = ContinuousClock.now + .seconds(10)
+                while helper.isRunning {
+                    guard ContinuousClock.now < deadline else { throw WalletRPCError.identity }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard helper.terminationReason == .exit, helper.terminationStatus == 0 else {
+                    throw WalletRPCError.identity
+                }
             }
-            try openssl(["req", "-x509", "-new", "-sha256", "-days", "1", "-subj", "/CN=127.0.0.1",
-                             "-config", config.path, "-key", key.path, "-out", cert.path])
+            try await openssl(["req", "-x509", "-new", "-sha256", "-days", "1", "-subj", "/CN=127.0.0.1",
+                               "-config", config.path, "-key", key.path, "-out", cert.path])
             let pem = try String(contentsOf: cert, encoding: .ascii)
             let publicKey = identity.publicKey.derRepresentation
             let pin = "sha256//" + Data(SHA256.hash(data: publicKey)).base64EncodedString()

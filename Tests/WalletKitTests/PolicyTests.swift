@@ -26,7 +26,7 @@ enum PolicyTests {
         control.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         control.arguments = ["-p", offline, "/usr/bin/true"]
         try control.run()
-        control.waitUntilExit()
+        try waitForTestProcess(control)
         try require(control.terminationStatus == 0, "Offline sandbox profile did not load")
         try first.check(profile: offline, allowed: false)
         try second.check(profile: offline, allowed: false)
@@ -71,7 +71,7 @@ enum PolicyTests {
             child.standardOutput = FileHandle.nullDevice
             child.standardError = FileHandle.nullDevice
             try child.run()
-            child.waitUntilExit()
+            try waitForTestProcess(child)
             try require(child.terminationReason == .exit, "Policy check terminated abnormally")
 
             // Check the receiving side as well as the client's exit status.
