@@ -39,7 +39,7 @@ struct PloverApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
-                    if wallet.screen == .wallet { wallet.page = .settings }
+                    if wallet.showingDashboard { wallet.navigate(to: .settings) }
                     else if wallet.screen != .locked { wallet.networkSheet = true }
                 }.keyboardShortcut(",").disabled(wallet.busy || wallet.screen == .backup || wallet.screen == .locked)
             }
@@ -49,16 +49,16 @@ struct PloverApp: App {
                 Button("Stop Sync and Close Wallet") { wallet.lock() }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
-                Button(wallet.screen == .wallet && wallet.hidden ? "Show Amounts" : "Hide Amounts") { wallet.hidden.toggle() }
+                Button(wallet.showingDashboard && wallet.hidden ? "Show Amounts" : "Hide Amounts") { wallet.hidden.toggle() }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
-                    .disabled(wallet.screen != .wallet)
+                    .disabled(!wallet.showingDashboard)
                 Button("Refresh") { wallet.refresh() }.keyboardShortcut("r")
                     .disabled(wallet.route == .offline || wallet.screen != .wallet || wallet.syncing)
                 Divider()
                 ForEach(Array(Page.allCases.prefix(5).enumerated()), id: \.element) { i, page in
-                    Button(page.rawValue) { wallet.page = page }
+                    Button(page.rawValue) { wallet.navigate(to: page) }
                         .keyboardShortcut(KeyEquivalent(Character(String(i + 1))))
-                        .disabled(wallet.busy || wallet.screen != .wallet)
+                        .disabled(wallet.busy || !wallet.showingDashboard)
                 }
             }
         }
@@ -88,9 +88,12 @@ struct PloverApp: App {
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
             Task { @MainActor in
                 guard let wallet = self.wallet else { return }
-                if ProcessInfo.processInfo.systemUptime - self.activity >= Double(max(1, wallet.idleMinutes)) * 60 {
-                    self.lockNow()
-                }
+                let now = ProcessInfo.processInfo.systemUptime
+                let elapsed = now - self.activity
+                guard elapsed >= wallet.idleInterval else { return }
+                self.activity = now
+                NotificationCenter.default.post(name: Self.clearUnlockEntry, object: nil)
+                wallet.handleIdle(seconds: elapsed)
             }
         }
     }
@@ -144,7 +147,7 @@ struct RootView: View {
                 case .welcome: Welcome()
                 case .create, .recover: Setup()
                 case .backup: Backup()
-                case .wallet: Dashboard()
+                case .wallet, .viewing: Dashboard()
                 case .locked: LockedWallet()
                 }
             }
@@ -165,7 +168,7 @@ struct RootView: View {
             get: { wallet.screen != .locked && wallet.networkSheet },
             set: { wallet.networkSheet = $0 && wallet.screen != .locked }
         )) { NetworkSettings().environmentObject(wallet) }
-        .alert("Plover", isPresented: Binding(get: { wallet.failure != nil }, set: { if !$0 { wallet.failure = nil } })) {
+        .alert("Plover", isPresented: Binding(get: { wallet.failure != nil && wallet.accessPage == nil }, set: { if !$0 { wallet.failure = nil } })) {
             Button("OK") { wallet.failure = nil }
         } message: {
             Text(wallet.alertMessage)

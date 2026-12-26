@@ -21,8 +21,9 @@ extension WalletRPC {
 
     /// Success means wallet2 has forgotten the spend key. On failure, stop
     /// the backend, even if the request may still be finishing inside wallet2.
-    public func startBackgroundSync() async throws {
-        try await transitionBackground(locking: true) {
+    /// Viewing permits provisional account balances and cached activity only.
+    public func startBackgroundSync(allowViewing: Bool = false) async throws {
+        try await transitionBackground(locking: true, allowViewing: allowViewing) {
             // wallet-rpc serves one request at a time. Bound the wait even
             // when a previous refresh is still occupying the transport queue.
             try await withThrowingTaskGroup(of: Void.self) { group in

@@ -3,12 +3,12 @@ import SwiftUI
 import WalletKit
 import LocalAuthentication
 
-enum Screen { case welcome, create, recover, backup, wallet, locked }
+enum Screen { case welcome, create, recover, backup, wallet, viewing, locked }
 // Only fixed messages can appear while the wallet is locked.
 enum LockedFailure: String {
     case authentication = "Mac authentication didn’t complete. Try again or enter your wallet password."
-    case scanner = "The scanner is still busy. Your wallet remains locked. Try again after the next batch."
-    case password = "The wallet password wasn’t accepted. Your wallet remains locked."
+    case scanner = "The scanner is still busy. Try again after the next batch."
+    case password = "The wallet password wasn’t accepted. Try again."
 }
 
 enum Page: String, CaseIterable {
@@ -37,6 +37,9 @@ enum Enrollment {
 @MainActor final class WalletModel: ObservableObject {
     @Published var screen: Screen = .welcome
     @Published var page: Page = .overview
+    @Published var accessPage: Page?
+    @Published private(set) var overviewDelayed = false
+    @Published private(set) var pendingAccount: UInt32?
     @Published var chain: Chain = .main
     @Published var route: Route = .automaticTor {
         didSet {
@@ -85,8 +88,8 @@ enum Enrollment {
     var lastBatchActivity: TimeInterval? { (lockedRPC ?? rpc)?.lastBatchActivity }
     @Published private(set) var backgroundPrepared = false
     @AppStorage("syncWhenLocked") var syncWhenLocked = true
-    @AppStorage("idleMinutes") var idleMinutes = 5
-    @AppStorage("lockOnMinimize") var lockOnMinimize = true
+    @AppStorage("idleMinutes") var idleMinutes = 0
+    @AppStorage("lockOnMinimize") var lockOnMinimize = false
     @AppStorage("concealOnOpen") var concealOnOpen = false
     private(set) var rpc: WalletRPC?
     private var lockedRPC: WalletRPC?
@@ -94,6 +97,7 @@ enum Enrollment {
     private var work: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     private var scan: Task<Void, Never>?
+    private var overviewRead: Task<Void, Never>?
     private var shutdown: Task<Void, Never>?
     private var notification: Task<Void, Never>?
     private var pasteCount: Int?
@@ -108,15 +112,16 @@ enum Enrollment {
         // Start the alpha with test funds on a new Mac. Preserve existing mainnet wallets.
         if vault.names(.main).isEmpty { chain = .stage }
         name = vault.names(chain).first ?? ""
-        route = name.isEmpty ? .automaticTor : .offline
+        route = name.isEmpty ? .automaticTor : vault.preferredRoute(for: name, chain: chain)
     }
 
     var names: [String] { vault.names(chain) }
+    var showingDashboard: Bool { screen == .wallet || screen == .viewing }
     var selectedAccount: WalletAccount? { accounts.first { $0.id == account } }
     var canSpend: Bool { screen == .wallet && !watchOnly && route != .offline && lastScan != nil && !syncError }
     var hasSession: Bool { backend != nil || shutdown != nil || context != nil || busy }
     var alertMessage: String {
-        guard screen == .locked else { return failure ?? "" }
+        guard screen == .locked || (screen == .viewing && accessPage != nil) else { return failure ?? "" }
         return failure.flatMap(LockedFailure.init(rawValue:))?.rawValue ?? "The wallet is still locked. Try again."
     }
 
@@ -179,6 +184,7 @@ enum Enrollment {
         } else {
             if case .tor(let node) = route { manualOnion = node }
             route = .offline
+            rememberAutomaticTor(false)
         }
     }
 
@@ -187,18 +193,25 @@ enum Enrollment {
         name = wallet
         manualOnion = nil
         skipOnNextConnection = nil
-        route = .offline
+        route = vault.preferredRoute(for: wallet, chain: chain)
+    }
+
+    private func rememberAutomaticTor(_ enabled: Bool) {
+        guard !name.isEmpty else { return }
+        do { try vault.rememberAutomaticTor(enabled, for: name, chain: chain) }
+        catch { failure = "Couldn’t save your connection choice. Check the selected connection next time you open this wallet." }
     }
 
     func applyConnection(chain nextChain: Chain, route nextRoute: Route) {
         guard !busy, screen != .locked else { return }
         let skip = nextRoute == .automaticTor && chain == nextChain ? connectedOnion : nil
-        if screen == .wallet { lock() }
+        if showingDashboard { lock() }
         manualOnion = nil
         skipOnNextConnection = skip
         chain = nextChain
         route = nextRoute
         if !names.contains(name) { name = names.first ?? "" }
+        if nextRoute != .automaticTor { rememberAutomaticTor(false) }
     }
 
     func open(_ wallet: String, password: String, enrollment: Enrollment? = nil,
@@ -335,11 +348,25 @@ enum Enrollment {
                         }
                     }
                     skipOnNextConnection = nil
+                    rememberAutomaticTor(active == .automaticTor)
                     if startLocked {
                         beginLockedSync(client)
                         return
                     }
                     hidden = concealOnOpen
+                    // A restore can spend minutes in one network request. Drop
+                    // spending access before that first pull, so locking or
+                    // leaving the Mac won't need a reply from a busy scanner.
+                    // A head estimate can only select the more restricted mode.
+                    if backgroundPrepared && !watchOnly && failure == nil &&
+                        Self.longCatchUp(scanned: height, target: initialHeight ?? (active.usesTor ? chain.estimatedHead() : nil)) {
+                        if initialHeight == nil {
+                            scanProgress = ScanProgress(estimatedHead: chain.estimatedHead())
+                            scanProgress.observe(scanned: height, head: nil)
+                        }
+                        beginLockedSync(client, showOverview: true)
+                        return
+                    }
                     screen = .wallet
                     startTimer()
                 }
@@ -359,8 +386,17 @@ enum Enrollment {
         }
     }
 
-    private func clearSessionUI() {
+    static func longCatchUp(scanned: UInt64, target: UInt64?) -> Bool {
+        // Roughly one day of blocks. Never infer completion from this hint.
+        guard let target, target > scanned else { return false }
+        return target - scanned >= 720
+    }
+
+    private func clearSessionUI(keepingOverview: Bool = false) {
         sessionID = UUID()
+        accessPage = nil
+        overviewDelayed = false
+        pendingAccount = nil
         resuming = false
         canCancelResume = false
         notification?.cancel()
@@ -369,6 +405,8 @@ enum Enrollment {
         context = nil
         work?.cancel()
         scan?.cancel()
+        overviewRead?.cancel()
+        overviewRead = nil
         ticker?.cancel()
         work = nil
         scan = nil
@@ -377,16 +415,20 @@ enum Enrollment {
         backup = ""
         failure = nil
         progress = ""
-        balance = nil
+        if !keepingOverview {
+            balance = nil
+            accounts = []
+            transfers = []
+            account = 0
+        } else {
+            transfers.removeAll { $0.type == "pool" }
+        }
         lastScan = nil
         syncError = false
         syncing = false
-        accounts = []
         addresses = []
         contacts = []
-        transfers = []
         outputs = []
-        account = 0
         pendingRecipient = ""
         networkSheet = false
         page = .overview
@@ -423,6 +465,42 @@ enum Enrollment {
         }
     }
 
+    func navigate(to destination: Page) {
+        guard !busy, showingDashboard else { return }
+        if screen == .viewing && destination != .overview {
+            accessPage = destination
+        } else {
+            page = destination
+        }
+    }
+
+    /// Inactivity can retire spending access without interrupting a scan or
+    /// concealing the overview. Manual and system locks always hide it.
+    var idleInterval: TimeInterval { idleMinutes > 0 ? Double(idleMinutes) * 60 : 300 }
+
+    func handleIdle(seconds: TimeInterval) {
+        let timed = idleMinutes > 0
+        guard seconds >= idleInterval else { return }
+        if !timed && screen == .wallet {
+            if watchOnly && !busy { return }
+            if syncWhenLocked, backgroundPrepared, !busy, !watchOnly, route != .offline, let client = rpc {
+                beginLockedSync(client, showOverview: true)
+                return
+            }
+        }
+        if !timed && screen == .viewing {
+            if canCancelResume { cancelResume() }
+            else if resuming { lock() }
+            else if accessPage != nil { failure = nil; accessPage = nil }
+            return
+        }
+        if screen == .welcome && !hasSession {
+            sessionID = UUID() // discard any password entry
+        } else {
+            lockForPrivacy()
+        }
+    }
+
     /// Keep the current route only when wallet2 can drop spending authority.
     /// Any ambiguous transition goes through the normal process shutdown.
     func lockForPrivacy() {
@@ -433,24 +511,38 @@ enum Enrollment {
             else if resuming { lock() }
             return
         }
+        if screen == .viewing {
+            // Already scanning without the spend key. Hide locally even if
+            // the daemon won't return the current batch for several minutes.
+            guard let client = lockedRPC, !resuming || canCancelResume else { lock(); return }
+            do { try client.hideBackgroundView() }
+            catch { lock(); return }
+            let previousScan = lastScan
+            clearSessionUI()
+            lastScan = previousScan
+            busy = false
+            screen = .locked
+            monitorBackground(client, enable: !automaticScanActive)
+            return
+        }
         guard screen == .wallet, syncWhenLocked, !busy, backgroundPrepared,
               !watchOnly, route != .offline, let client = rpc else { lock(); return }
         beginLockedSync(client)
     }
 
-    private func beginLockedSync(_ client: WalletRPC) {
+    private func beginLockedSync(_ client: WalletRPC, showOverview: Bool = false) {
         let previousScan = lastScan
-        clearSessionUI()
+        clearSessionUI(keepingOverview: showOverview)
         lastScan = previousScan
         rpc = nil
         lockedRPC = client
-        screen = .locked
+        screen = showOverview ? .viewing : .locked
         let session = sessionID
         busy = true
         progress = "Switching to view-only sync…"
         work = Task {
             do {
-                try await client.startBackgroundSync()
+                try await client.startBackgroundSync(allowViewing: showOverview)
                 guard session == sessionID else { return }
                 // Monero keeps its existing automatic refresh timer through
                 // this transition. Resetting it queues behind the next batch.
@@ -470,6 +562,8 @@ enum Enrollment {
         syncing = scanProgress.remaining != 0
         ticker = Task {
             var needsTimer = enable
+            var displayedHeight: UInt64?
+            var lastRead: ContinuousClock.Instant?
             while !Task.isCancelled {
                 do {
                     guard let backend, await backend.isRunning else { throw EngineError.engine }
@@ -489,6 +583,13 @@ enum Enrollment {
                     syncError = false
                     syncing = scanProgress.remaining != 0
                     try await checkpointScan(client, at: next)
+                    let readDue = lastRead.map { $0.duration(to: .now) >= .seconds(30) } ?? true
+                    if screen == .viewing && overviewRead == nil &&
+                        ((displayedHeight != next && (!syncing || readDue)) || (overviewDelayed && readDue)) {
+                        displayedHeight = next
+                        lastRead = .now
+                        readOverview(client, account: pendingAccount ?? account)
+                    }
                 } catch WalletRPCError.connection {
                     // A single local RPC timeout is not evidence the scanner
                     // stopped. The server handles RPCs only between batches.
@@ -502,6 +603,42 @@ enum Enrollment {
                     return
                 }
                 try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func selectAccount(_ index: UInt32) {
+        guard !busy, account != index || pendingAccount != nil else { return }
+        if screen == .viewing, let client = lockedRPC {
+            pendingAccount = account == index ? nil : index
+            overviewDelayed = false
+            readOverview(client, account: index)
+        } else {
+            run { try await self.reload($0, account: index) }
+        }
+    }
+
+    private func readOverview(_ client: WalletRPC, account index: UInt32) {
+        let session = sessionID
+        overviewRead?.cancel()
+        overviewRead = Task {
+            defer { if !Task.isCancelled && session == sessionID { overviewRead = nil } }
+            do {
+                let summary = try await client.accounts()
+                let total = try await client.balance(account: index)
+                let history = try await client.transfers(account: index, includePool: false)
+                try Task.checkCancellation()
+                guard session == sessionID, screen == .viewing, lockedRPC === client else { return }
+                account = index
+                pendingAccount = nil
+                accounts = summary
+                balance = total
+                transfers = history
+                overviewDelayed = false
+            } catch {
+                guard !Task.isCancelled, session == sessionID else { return }
+                // Continue scanning. Never present the previous balance as current.
+                overviewDelayed = true
             }
         }
     }
@@ -524,12 +661,13 @@ enum Enrollment {
     }
 
     func cancelResume() {
-        guard screen == .locked, canCancelResume else { return }
+        guard screen == .locked || screen == .viewing, canCancelResume else { return }
         context?.invalidate()
         work?.cancel()
+        accessPage = nil
         // Only the task which owns this operation restores the timer. Keep the
         // cancellation gate set until it exits, including on repeated locks.
-        progress = "Keeping wallet locked…"
+        progress = screen == .viewing ? "Returning to Overview…" : "Keeping wallet locked…"
     }
 
     func resume(password: String) {
@@ -548,8 +686,10 @@ enum Enrollment {
     }
 
     private func resume(usingKeychain: Bool = false, using credential: @escaping @MainActor () async throws -> String) {
-        guard screen == .locked, !busy, let client = lockedRPC else { return }
+        guard screen == .locked || screen == .viewing, !busy, let client = lockedRPC else { return }
         let session = sessionID
+        let destination = accessPage ?? .overview
+        let viewing = screen == .viewing
         busy = true
         resuming = true
         canCancelResume = true
@@ -577,6 +717,9 @@ enum Enrollment {
             }
             guard session == sessionID else { return }
             ticker?.cancel()
+            overviewRead?.cancel()
+            overviewRead = nil
+            pendingAccount = nil
             progress = "Finishing the current batch…"
             // Pause at a safe boundary *before* submitting a credential to
             // wallet2. No second download can race password verification,
@@ -618,8 +761,11 @@ enum Enrollment {
                 lastScan = nil
                 syncing = false
                 syncError = false
-                hidden = concealOnOpen
+                if !viewing { hidden = concealOnOpen }
+                overviewDelayed = false
+                accessPage = nil
                 screen = .wallet
+                page = destination
                 startTimer()
             } catch {
                 guard session == sessionID else { return }

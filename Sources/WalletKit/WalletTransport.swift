@@ -114,7 +114,7 @@ private final class Request: @unchecked Sendable {
 
 // Drafts cannot cross a wallet change or a lock/unlock boundary.
 private final class WalletGeneration: @unchecked Sendable {
-    private enum Phase { case unlocked, locking, locked, unlocking }
+    private enum Phase { case unlocked, locking, locked, viewing, unlocking }
     private let lock = NSLock()
     private var token = UUID()
     private var phase = Phase.unlocked
@@ -123,22 +123,38 @@ private final class WalletGeneration: @unchecked Sendable {
     var id: UUID { lock.withLock { token } }
     func rotate() { lock.withLock { token = UUID() } }
 
-    // Revoke even in-flight and queued requests before starting either transition.
-    func beginTransition(locking: Bool) throws {
+    // Called under lock. Revoke even in-flight and queued requests.
+    private func revokeAccess() {
+        access.cancel()
+        access = Cancellation()
+        token = UUID()
+    }
+
+    func beginTransition(locking: Bool) throws -> Bool {
         try lock.withLock {
-            guard phase == (locking ? .unlocked : .locked) else { throw WalletRPCError.backgroundLocked }
-            access.cancel()
-            access = Cancellation()
-            token = UUID()
+            guard (locking && phase == .unlocked) || (!locking && (phase == .locked || phase == .viewing)) else {
+                throw WalletRPCError.backgroundLocked
+            }
+            let wasViewing = phase == .viewing
+            revokeAccess()
             phase = locking ? .locking : .unlocking
+            return wasViewing
         }
     }
 
-    func finishTransition(locked: Bool) {
-        lock.withLock { phase = locked ? .locked : .unlocked }
+    func finishTransition(locked: Bool, allowViewing: Bool) {
+        lock.withLock { phase = locked ? (allowViewing ? .viewing : .locked) : .unlocked }
     }
 
-    func authorize(_ method: String) throws -> Cancellation {
+    func hideBackgroundView() throws {
+        try lock.withLock {
+            guard phase == .viewing else { throw WalletRPCError.backgroundLocked }
+            revokeAccess()
+            phase = .locked
+        }
+    }
+
+    func authorize(_ method: String, params: [String: Any]) throws -> Cancellation {
         try lock.withLock {
             switch phase {
             case .unlocked:
@@ -147,11 +163,12 @@ private final class WalletGeneration: @unchecked Sendable {
                 }
             case .locking:
                 guard method == "start_background_sync" else { throw WalletRPCError.backgroundLocked }
-            case .locked:
-                // wallet2 still holds the view key and some wallet metadata.
-                // Limit Plover to scanning, checkpointing and shutting down.
-                guard ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"].contains(method)
-                else { throw WalletRPCError.backgroundLocked }
+            case .locked, .viewing:
+                // Reading the pool would request an extra update from the node.
+                let snapshot = phase == .viewing && (method == "get_accounts" || method == "get_balance" ||
+                    (method == "get_transfers" && (params["pool"] as? Bool) == false))
+                let scanner = ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"]
+                guard snapshot || scanner.contains(method) else { throw WalletRPCError.backgroundLocked }
             case .unlocking:
                 guard method == "stop_background_sync" else { throw WalletRPCError.backgroundLocked }
             }
@@ -220,16 +237,24 @@ public final class WalletRPC: Sendable {
 
     public func invalidate() { session.cancel() }
 
-    func transitionBackground(locking: Bool, operation: () async throws -> Void) async throws {
+    /// Hide wallet data immediately without interrupting wallet2's automatic scan.
+    /// Restoring dashboard access requires a successful unlock.
+    public func hideBackgroundView() throws {
+        try generation.hideBackgroundView()
+    }
+
+    func transitionBackground(locking: Bool, allowViewing: Bool = false,
+                              operation: () async throws -> Void) async throws {
+        var wasViewing = false
         do {
-            try generation.beginTransition(locking: locking)
+            wasViewing = try generation.beginTransition(locking: locking)
             try await operation()
             try Task.checkCancellation()
             guard !session.cancelled else { throw CancellationError() }
-            generation.finishTransition(locked: locking)
+            generation.finishTransition(locked: locking, allowViewing: allowViewing)
         } catch WalletRPCError.server(-22) where !locking {
             // wallet2 verifies the password before recovering spend authority.
-            generation.finishTransition(locked: true)
+            generation.finishTransition(locked: true, allowViewing: wasViewing)
             throw WalletRPCError.server(-22)
         } catch {
             // Any other failure leaves the engine's state uncertain. The owner
@@ -239,8 +264,8 @@ public final class WalletRPC: Sendable {
         }
     }
 
-    private func post(_ body: Data, method: String, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
-        let request = Request(session: session, access: try generation.authorize(method))
+    private func post(_ body: Data, access: Cancellation, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
+        let request = Request(session: session, access: access)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async { [self] in
@@ -276,6 +301,7 @@ public final class WalletRPC: Sendable {
     func call<Response: Decodable>(_ method: String, _ params: [String: Any] = [:],
                                    timeout: Int = 120, expected: UUID? = nil) async throws -> Response {
         try Task.checkCancellation()
+        let access = try generation.authorize(method, params: params)
         let id = UUID().uuidString
         let body = try JSONSerialization.data(
             withJSONObject: ["jsonrpc": "2.0", "id": id, "method": method, "params": params],
@@ -283,11 +309,12 @@ public final class WalletRPC: Sendable {
         )
         let rotate = ["create_wallet", "open_wallet", "close_wallet", "generate_from_keys",
                       "restore_deterministic_wallet", "stop_wallet"].contains(method)
-        let data = try await post(body, method: method, timeout: timeout, rotate: rotate, expected: expected)
+        let data = try await post(body, access: access, timeout: timeout, rotate: rotate, expected: expected)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let envelope = try? decoder.decode(RPCEnvelope<Response>.self, from: data),
               envelope.jsonrpc == "2.0", envelope.id == id else { throw WalletRPCError.response }
+        guard !access.cancelled, !session.cancelled else { throw CancellationError() }
         if let failure = envelope.error {
             // on_open_wallet replaces the specific password code with -1.
             // Recognize only this fixed upstream string. Never display server text.

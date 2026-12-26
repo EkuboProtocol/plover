@@ -1,15 +1,15 @@
-# Verify Plover 0.1.4 alpha
+# Verify Plover 0.1.5 alpha
 
 **Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
 
-This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
 
 ## Expected release
 
 | Item | Expected value |
 | --- | --- |
-| Disk image | `Plover-0.1.4-arm64.dmg` |
-| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.4) and the attached `SHA256SUMS` file |
+| Disk image | `Plover-0.1.5-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.5) and the attached `SHA256SUMS` file |
 | App identifier | `com.moodysalem.Plover` |
 | Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
 | Apple Team ID | `25NDUU3KKC` |
@@ -28,7 +28,7 @@ Confirm the fingerprint and release digest with the maintainer through an indepe
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.4-arm64.dmg
+image=Plover-0.1.5-arm64.dmg
 shasum -a 256 "$image"
 cat SHA256SUMS
 hdiutil verify "$image"
@@ -46,7 +46,7 @@ The commands below mount the verified DMG read-only at a fresh path, check the a
 ```sh
 /bin/bash <<'VERIFY'
 set -euo pipefail
-image=Plover-0.1.4-arm64.dmg
+image=Plover-0.1.5-arm64.dmg
 expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 digest=$(shasum -a 256 "$image")
 [[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
@@ -79,7 +79,7 @@ mounted=1
 app="$volume/Plover.app"
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.4 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.5 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
 verify_signer "$app"
 bin="$app/Contents/Resources/runtime/bin"
@@ -100,17 +100,22 @@ Create a disposable Stagenet wallet offline. When opening it with automatic Tor 
 
 Only the selected node receives wallet sync requests. Plover never scans through multiple nodes in parallel or silently switches nodes during a scan. To choose a specific node instead, select a v3 `.onion` address manually in the connection settings before opening the wallet.
 
+After a successful login with automatic Tor selection, close and reopen Plover. It remembers that choice for that wallet. Launching Plover alone makes no Tor connection. Node checks start when you request an unlock or start a locked scan.
+
 ## Test the lock behavior
 
-Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node and wait for scanning to begin. **Settings → Privacy → Keep syncing while locked** is on by default.
+Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node. In **Settings → Privacy**, the defaults are **Never** for inactivity locking, **Lock on minimize** off and **Keep syncing while locked** on.
 
-For long scans, online full wallets with **Keep syncing while locked** enabled can start in view-only mode before the first batch. On the login screen, check **Start sync locked**, then enter your password and click **Start sync** or choose **Start sync with Keychain**.
+**View-only Overview stays visible.** With no inactivity timer, eligible online wallets switch to a live, view-only Overview after five idle minutes. For eligible Tor wallets at least 720 blocks below a known or estimated target, Plover enters this mode before the first batch of blocks. Spending requires unlocking again. Anyone looking at the screen can still see wallet information.
 
-* **⌘L** hides the wallet. On eligible online wallets, the scanner keeps the private view key in memory and can continue checking for incoming payments. The lock screen shows sync progress. A node can still observe traffic while the wallet is locked.
+**Locking hides wallet details.** Set an inactivity timer to lock even while scanning. Enable **Lock on minimize** if you want minimizing the window to lock it. Locking macOS, switching users, sleeping the Mac or pressing **⌘L** hides wallet details immediately.
+
+* To hide wallet details from the start, check **Start sync locked** on the login screen. Enter your password and click **Start sync** or choose **Start sync with Keychain**. This option is for full online wallets with **Keep syncing while locked** enabled.
+* On eligible wallets, the lock screen shows scan progress. Continued scanning uses the private view key, and the node can still observe traffic.
 * Try unlocking during a scan. Plover may wait for the current batch of blocks to finish. Scan progress stays visible while you wait. When **Cancel unlock** appears, select it or press **Esc** to keep the wallet locked and continue scanning.
 * **⇧⌘L** or **Stop sync and close wallet** ends the session and stops the scanner. Use this option before leaving the Mac if you want all scanning to stop.
 
-Offline and view-only wallets close on lock. When locking an open wallet, Plover also closes it if it is busy, background sync is disabled or the switch to background scanning fails. If you enable background scanning in Settings, reopen the wallet online to prepare it.
+Offline spending wallets and spending wallets without background sync close after five idle minutes by default. If you enable background scanning in Settings, reopen the wallet online to prepare it.
 
 See the [privacy model](../SECURITY.md) for the limits of local protection and network privacy.
 

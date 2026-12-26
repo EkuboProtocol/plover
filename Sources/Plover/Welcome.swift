@@ -140,7 +140,7 @@ struct Welcome: View {
         if scanOnly { return "Scan for payments in view-only mode. Unlock later to see your wallet." }
         switch wallet.route {
         case .offline: return "View saved balances without connecting to a node."
-        case .automaticTor: return "Plover checks up to three nodes over Tor and picks one that reports it’s up to date."
+        case .automaticTor: return "Plover picks a node over Tor when you unlock and remembers automatic Tor for this wallet."
         case .tor: return "Plover will sync only through your chosen Tor node."
         case .local: return "Connect only to the Monero node on this Mac."
         }
@@ -166,6 +166,68 @@ struct Welcome: View {
             .background(primary ? Color.ink : .mist, in: RoundedRectangle(cornerRadius: 13))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(wallet.busy)
+    }
+}
+
+/// An action on the read-only dashboard can regain access without going
+/// through the wallet picker or setting up another Tor connection.
+struct AccessPrompt: View {
+    @EnvironmentObject var wallet: WalletModel
+    @ViewState private var password = ""
+    @FocusState private var focused: Bool
+    private var title: String {
+        switch wallet.accessPage {
+        case .send: return "Unlock to send"
+        case .receive: return "Unlock to manage addresses"
+        case .overview, .none: return "Unlock wallet"
+        case let page?: return "Unlock to open \(page.rawValue)"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title2.bold())
+            Text("Plover is scanning with your view key. Unlock to check for spends and update your available balance.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if wallet.savedPassword {
+                Button {
+                    password = ""
+                    wallet.resumeFromKeychain()
+                } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
+                    .buttonStyle(ActionStyle(wide: true)).disabled(wallet.busy)
+            }
+            SecureField("Wallet password", text: $password)
+                .entry().focused($focused).disabled(wallet.busy)
+                .onSubmit(unlock).onAppear { focused = !wallet.savedPassword }
+                .onChange(of: wallet.busy) { _, busy in if !busy { focused = true } }
+            if wallet.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(wallet.progress).font(.callout)
+                }
+            } else if wallet.failure != nil {
+                Text(wallet.alertMessage).font(.callout).foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button(wallet.canCancelResume ? "Cancel unlock" : "Cancel") {
+                    password = ""
+                    if wallet.canCancelResume { wallet.cancelResume() }
+                    else { wallet.failure = nil; wallet.accessPage = nil }
+                }.keyboardShortcut(.cancelAction).disabled(wallet.busy && !wallet.canCancelResume)
+                Button(wallet.savedPassword ? "Unlock with password" : "Unlock", action: unlock)
+                    .keyboardShortcut(.defaultAction).disabled(wallet.busy || password.isEmpty)
+            }
+        }
+        .padding(26).frame(width: 430)
+        .interactiveDismissDisabled(wallet.busy)
+        .onDisappear { password = "" }
+    }
+
+    private func unlock() {
+        guard !password.isEmpty, !wallet.busy, wallet.screen == .viewing else { return }
+        wallet.resume(password: password)
+        password = ""
     }
 }
 
@@ -252,7 +314,7 @@ struct NetworkSettings: View {
     @ViewState private var automatic = true
     @ViewState private var endpoint = ""
     @ViewState private var port = ""
-    private var active: Bool { wallet.screen == .wallet }
+    private var active: Bool { wallet.showingDashboard }
     private var switchingNode: Bool {
         active && chain == wallet.chain && method == 0 && automatic && wallet.connectedOnion != nil
     }

@@ -38,7 +38,12 @@ import WalletKit
                 throw EngineError.unavailable
             }
         }
-        guard wallet.chain == .stage, wallet.route == .automaticTor else { throw EngineError.route }
+        guard wallet.chain == .stage, wallet.route == .automaticTor, wallet.idleMinutes == 0,
+              wallet.idleInterval == 300, !wallet.lockOnMinimize, wallet.syncWhenLocked,
+              WalletModel.longCatchUp(scanned: 1, target: 721),
+              !WalletModel.longCatchUp(scanned: 10, target: 729),
+              !WalletModel.longCatchUp(scanned: 11, target: 10),
+              !WalletModel.longCatchUp(scanned: 1, target: nil) else { throw EngineError.route }
         try await render(wallet, "welcome")
         wallet.chain = .stage
         wallet.route = .offline
@@ -95,7 +100,7 @@ import WalletKit
             wallet.route = .offline
             wallet.height = saved
         }
-        wallet.lockForPrivacy()
+        wallet.handleIdle(seconds: 300)
         guard wallet.screen == .welcome else { throw EngineError.engine }
         await wallet.quit()
         guard wallet.scanProgress.head == nil else { throw EngineError.engine }
@@ -106,8 +111,36 @@ import WalletKit
         try await idle()
         guard wallet.backgroundPrepared, let active = wallet.rpc else { throw EngineError.engine }
         wallet.pendingRecipient = "must be cleared"
+        wallet.handleIdle(seconds: 299)
+        guard wallet.screen == .wallet, active === wallet.rpc else { throw EngineError.engine }
+        wallet.handleIdle(seconds: 300)
+        try await idle()
+        let viewingID = wallet.sessionID
+        wallet.handleIdle(seconds: 3600)
+        guard wallet.screen == .viewing, wallet.sessionID == viewingID, wallet.rpc == nil,
+              wallet.hasSession, !wallet.canSpend, wallet.balance != nil, !wallet.accounts.isEmpty,
+              wallet.pendingRecipient.isEmpty, wallet.addresses.isEmpty, wallet.outputs.isEmpty,
+              wallet.contacts.isEmpty, wallet.page == .overview else { throw EngineError.engine }
+        try await render(wallet, "viewing")
+        wallet.navigate(to: .receive)
+        wallet.handleIdle(seconds: 300)
+        guard wallet.screen == .viewing, wallet.accessPage == nil, wallet.sessionID == viewingID else {
+            throw EngineError.engine
+        }
+        wallet.navigate(to: .send)
+        guard wallet.accessPage == .send, wallet.page == .overview else { throw EngineError.engine }
+        wallet.resume(password: password)
+        try await idle()
+        guard wallet.screen == .wallet, active === wallet.rpc, wallet.page == .send,
+              wallet.accessPage == nil, wallet.addresses.first?.address == primary else { throw EngineError.engine }
+        wallet.handleIdle(seconds: 300)
+        try await idle()
+        guard wallet.screen == .viewing else { throw EngineError.engine }
+        wallet.navigate(to: .receive)
         wallet.lockForPrivacy()
         try await idle()
+        guard wallet.accessPage == nil, wallet.sessionID != viewingID else { throw EngineError.engine }
+        print("OK   Idle keeps Overview available, protects spending, resumes the intended page and hides on lock")
         guard wallet.screen == .locked, wallet.rpc == nil, wallet.hasSession, !wallet.canSpend,
               wallet.balance == nil, wallet.pendingRecipient.isEmpty, wallet.accounts.isEmpty,
               wallet.addresses.isEmpty, wallet.transfers.isEmpty else { throw EngineError.engine }
@@ -136,6 +169,38 @@ import WalletKit
         wallet.open("Daily", password: password, startLocked: true)
         guard wallet.screen == .welcome, !wallet.hasSession, wallet.failure != nil else { throw EngineError.route }
         wallet.failure = nil
+        // Once the spend key has been dropped, hiding a visible Overview
+        // must not wait on the network or replace the running engine.
+        do {
+            let node = try SlowNode()
+            defer { node.stop() }
+            wallet.route = .local(node.port)
+            wallet.syncing = true // delay the first automatic refresh until the idle transition
+            wallet.open("Daily", password: password)
+            try await idle()
+            guard let original = wallet.rpc else { throw EngineError.engine }
+            wallet.handleIdle(seconds: 300)
+            try await idle()
+            let until = clock.now + .seconds(18)
+            while !node.received && clock.now < until { try await Task.sleep(for: .milliseconds(50)) }
+            guard node.received, wallet.screen == .viewing, wallet.balance != nil else { throw EngineError.route }
+            wallet.navigate(to: .send)
+            wallet.resume(password: password)
+            try await Task.sleep(for: .milliseconds(350))
+            guard wallet.canCancelResume else { throw EngineError.engine }
+            wallet.lockForPrivacy()
+            guard wallet.screen == .locked, wallet.hasSession, !wallet.busy, !wallet.resuming,
+                  wallet.rpc == nil, wallet.balance == nil, wallet.accounts.isEmpty,
+                  wallet.transfers.isEmpty, wallet.accessPage == nil else { throw EngineError.engine }
+            node.release()
+            try await Task.sleep(for: .milliseconds(750))
+            guard wallet.screen == .locked, wallet.balance == nil, wallet.accounts.isEmpty else { throw EngineError.engine }
+            wallet.resume(password: password)
+            try await idle()
+            guard wallet.screen == .wallet, original === wallet.rpc, wallet.page == .overview else { throw EngineError.engine }
+            await wallet.quit()
+            print("OK   Hard lock during a slow view-only download cleared the pending unlock without reconnecting")
+        }
         // Hold the first background request open across cancellation, an OS
         // lock and a retry. The same wallet process must survive all three.
         do {
@@ -226,7 +291,7 @@ import WalletKit
             while wallet.busy, start.duration(to: clock.now) < .seconds(150) {
                 try await Task.sleep(for: .milliseconds(100))
             }
-            guard !wallet.busy, wallet.screen == (startLocked ? .locked : .wallet) else {
+            guard !wallet.busy, startLocked ? wallet.screen == .locked : wallet.showingDashboard else {
                 print(wallet.failure ?? wallet.notice ?? "Unexpected screen while connecting to the disposable wallet")
                 throw EngineError.engine
             }
@@ -235,6 +300,25 @@ import WalletKit
                 throw EngineError.route
             }
             print("Opened wallet with Tor in \(start.duration(to: clock.now))")
+            let expected: Route = automatic ? .automaticTor : .offline
+            guard wallet.vault.preferredRoute(for: "Ephemeral", chain: .main) == expected else { throw EngineError.route }
+            if wallet.screen == .viewing {
+                let until = clock.now + .seconds(360)
+                while wallet.screen == .viewing && wallet.height <= 3_836_470 && clock.now < until {
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                guard wallet.screen == .viewing, wallet.height > 3_836_470, wallet.balance != nil,
+                      !wallet.canSpend, wallet.rpc == nil, wallet.lastBatchActivity != nil else { throw EngineError.engine }
+                print("OK   Automatic view-only catch-up progressed over Tor")
+                wallet.navigate(to: .receive)
+                wallet.resume(password: password)
+                let deadline = clock.now + .seconds(365)
+                while wallet.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+                guard wallet.page == .receive, wallet.screen == .wallet, wallet.connectedOnion == selected else {
+                    throw EngineError.engine
+                }
+                print("OK   Returned to Receive on the same onion")
+            }
             if startLocked {
                 let session = wallet.sessionID
                 // The first download leaves the RPC thread busy. Cancel a
@@ -294,6 +378,15 @@ import WalletKit
                 print("OK   Try another node excluded the prior endpoint after reauthentication")
             }
             await wallet.quit()
+            if automatic && !CommandLine.arguments.contains("--switch-node") {
+                let reopened = WalletModel(storage: wallet.vault.root, runtime: wallet.binaries)
+                guard reopened.route == .automaticTor, reopened.name == "Ephemeral", !reopened.hasSession else {
+                    throw EngineError.route
+                }
+                reopened.toggleTor(false)
+                guard wallet.vault.preferredRoute(for: "Ephemeral", chain: .main) == .offline else { throw EngineError.route }
+                print("OK   Wallet remembered automatic Tor across relaunch and cleared it on Offline")
+            }
         }
         if CommandLine.arguments.contains("--tor") || CommandLine.arguments.contains("--stage-tor") {
             let chain: Chain = CommandLine.arguments.contains("--stage-tor") ? .stage : .main

@@ -32,9 +32,18 @@ struct Preferences: View {
             }
             Section("Privacy") {
                 Picker("Lock after inactivity", selection: $wallet.idleMinutes) {
+                    Text("Never").tag(0)
                     ForEach([1, 3, 5, 10, 15, 30, 60], id: \.self) { n in
                         Text(n == 1 ? "1 minute" : "\(n) minutes").tag(n)
                     }
+                }
+                if wallet.idleMinutes == 0 {
+                    Text(wallet.watchOnly
+                        ? "The wallet stays visible until you lock it or your Mac."
+                        : wallet.syncWhenLocked && wallet.backgroundPrepared
+                            ? "After five idle minutes, Overview stays visible and scanning continues without spending access. Lock your Mac or press ⌘L to hide wallet details."
+                            : "This wallet can’t switch to view-only sync. It closes after five idle minutes to protect spending access.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Toggle("Lock on minimize", isOn: $wallet.lockOnMinimize)
                 Toggle("Hide amounts when opening a wallet", isOn: $wallet.concealOnOpen)
@@ -103,7 +112,7 @@ struct Preferences: View {
                 }
             }
             Section("About Plover") {
-                Text("Plover 0.1.4 · Monero 0.18.5.5 · Tor 0.4.9.18")
+                Text("Plover 0.1.5 · Monero 0.18.5.5 · Tor 0.4.9.18")
                 Text("Independent open-source software. This build has not received an independent security audit. Test recovery before using a wallet.")
                     .foregroundStyle(.secondary)
                 Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.").font(.callout)

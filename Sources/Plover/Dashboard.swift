@@ -19,7 +19,7 @@ struct Dashboard: View {
                 ForEach(Page.allCases, id: \.self) { page in
                     if page == .coins { Divider().padding(.horizontal, 10).padding(.vertical, 9) }
                     if page == .settings { Spacer(minLength: 8) }
-                    Button { wallet.page = page } label: {
+                    Button { wallet.navigate(to: page) } label: {
                         HStack(spacing: 11) {
                             Image(systemName: page.symbol).frame(width: 21)
                                 .foregroundStyle(wallet.page == page ? Color.ember : Color.secondary)
@@ -65,7 +65,7 @@ struct Dashboard: View {
                     }.padding(.horizontal, 30).padding(.bottom, 12).foregroundStyle(.orange)
                 }
                 Group {
-                    switch wallet.page {
+                    switch wallet.screen == .viewing ? Page.overview : wallet.page {
                     case .overview: Overview()
                     case .send: SendPage()
                     case .receive: ReceivePage()
@@ -77,6 +77,10 @@ struct Dashboard: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+        }
+        .sheet(isPresented: Binding(get: { wallet.screen == .viewing && wallet.accessPage != nil },
+                                    set: { if !$0 { wallet.accessPage = nil } })) {
+            AccessPrompt().environmentObject(wallet)
         }
         .alert(newAccount ? "Create account" : "Rename account", isPresented: $editingAccount) {
             TextField("Account name", text: $label)
@@ -99,18 +103,25 @@ struct Dashboard: View {
         Menu {
             ForEach(wallet.accounts) { account in
                 Button {
-                    wallet.run { try await wallet.reload($0, account: account.id) }
+                    wallet.selectAccount(account.id)
                 } label: {
                     if wallet.account == account.id {
                         Label(account.title, systemImage: "checkmark")
                     } else { Text(account.title) }
                 }
             }
-            Divider()
-            Button("New account…") { newAccount = true; label = ""; editingAccount = true }
-            Button("Rename account…") { newAccount = false; label = wallet.selectedAccount?.label ?? ""; editingAccount = true }
+            if wallet.screen == .wallet {
+                Divider()
+                Button("New account…") { newAccount = true; label = ""; editingAccount = true }
+                Button("Rename account…") { newAccount = false; label = wallet.selectedAccount?.label ?? ""; editingAccount = true }
+            }
         } label: {
-            Text(wallet.selectedAccount?.title ?? "Primary account").fontWeight(.semibold).lineLimit(1)
+            HStack {
+                Text(wallet.selectedAccount?.title ?? "Primary account").fontWeight(.semibold).lineLimit(1)
+                if wallet.pendingAccount != nil {
+                    ProgressView().controlSize(.small).accessibilityLabel("Switching accounts")
+                }
+            }
         }.menuStyle(.borderlessButton).frame(maxWidth: .infinity, alignment: .leading).disabled(wallet.busy)
     }
 }
@@ -151,7 +162,7 @@ struct ScanStatus: View {
                                 if locked && wallet.resuming && !wallet.canCancelResume {
                                     Label("Scan paused for unlock", systemImage: "pause.circle").foregroundStyle(.secondary)
                                     Spacer()
-                                } else if locked && wallet.syncError && !pending {
+                                } else if (locked || wallet.screen == .viewing) && wallet.syncError && !pending {
                                     Label("Retrying scanner connection", systemImage: "arrow.clockwise").foregroundStyle(.secondary)
                                     Spacer()
                                 } else if active {
@@ -176,7 +187,7 @@ struct ScanStatus: View {
         } else if wallet.syncError && !wallet.syncing {
             Button("Change node") { wallet.networkSheet = true }
             Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
-        } else {
+        } else if wallet.screen == .wallet {
             Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing)
                 .accessibilityLabel("Refresh").help("Refresh (⌘R)")
@@ -187,6 +198,14 @@ struct ScanStatus: View {
         if wallet.syncError {
             Label(locked ? "Background sync failed" : "Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
+        } else if wallet.screen == .viewing {
+            if let head = wallet.scanProgress.head, !wallet.scanProgress.isEstimate, head < wallet.height {
+                Label("Node behind wallet", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
+            } else {
+                let current = wallet.scanProgress.remaining == 0 && !wallet.scanProgress.isEstimate
+                Label(current ? "Watching for payments" : "Checking for updates", systemImage: "clock")
+                    .foregroundStyle(.secondary)
+            }
         } else if let last = wallet.lastScan {
             let stamp = last.formatted(date: .omitted, time: .standard)
             if let head = wallet.scanProgress.head, head < wallet.height {
@@ -284,6 +303,14 @@ struct Overview: View {
         VStack(spacing: 17) {
             balance
             ScanStatus()
+            if wallet.screen == .viewing {
+                HStack(spacing: 8) {
+                    Label(viewStatus, systemImage: "lock.shield").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Unlock for full access") { wallet.accessPage = .overview }
+                        .buttonStyle(.link).disabled(wallet.busy).fixedSize()
+                }.font(.callout)
+            }
             if wallet.watchOnly {
                 Text("A view-only balance may include spent outputs until key images are available.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -295,15 +322,17 @@ struct Overview: View {
                 Picker("Direction", selection: $filter) {
                     ForEach(["All", "Received", "Sent"], id: \.self) { Text($0).tag($0) }
                 }.labelsHidden().fixedSize()
-                Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
-                    .help("Export filtered activity as CSV").disabled(items.isEmpty)
+                if wallet.screen == .wallet {
+                    Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
+                        .help("Export filtered activity as CSV").disabled(items.isEmpty)
+                }
             }.padding(.top, 7)
             Divider()
             if items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "tray").font(.system(size: 29, weight: .light)).foregroundStyle(.secondary)
-                    Text(wallet.transfers.isEmpty ? "No transactions yet" : "No matches").font(.headline)
-                    Text(wallet.transfers.isEmpty ? "Incoming and outgoing payments will appear here." : "Try a different search or filter.")
+                    Text(wallet.transfers.isEmpty ? (wallet.syncing ? "Checking for payments" : "No transactions yet") : "No matches").font(.headline)
+                    Text(wallet.transfers.isEmpty ? "Payments will appear here as the wallet scans." : "Try a different search or filter.")
                         .foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -326,6 +355,15 @@ struct Overview: View {
         } message: { Text("The CSV includes exact amounts, times and transaction IDs, even when amounts are hidden. Store it privately.") }
     }
 
+    private var viewStatus: String {
+        if wallet.busy && !wallet.resuming { return wallet.progress }
+        if wallet.pendingAccount != nil {
+            return wallet.overviewDelayed ? "Retrying account switch…" : "Loading selected account…"
+        }
+        if wallet.overviewDelayed { return "View-only · Showing saved balances. Retrying…" }
+        return "View-only · Recent spends may be missing."
+    }
+
     var balance: some View {
         ZStack(alignment: .leading) {
             Color.ink
@@ -335,21 +373,22 @@ struct Overview: View {
                     .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .leading, endPoint: .trailing))
             }
             VStack(alignment: .leading, spacing: 12) {
-                Text("Available balance").font(.system(size: 14, weight: .medium)).opacity(0.78)
+                Text(wallet.screen == .viewing ? "Estimated balance" : "Available balance")
+                    .font(.system(size: 14, weight: .medium)).opacity(0.78)
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Text(wallet.amount(wallet.balance?.unlockedBalance ?? 0))
+                    Text(wallet.amount(wallet.screen == .viewing ? (wallet.balance?.balance ?? 0) : (wallet.balance?.unlockedBalance ?? 0)))
                         .font(.system(size: 40, weight: .medium, design: .rounded))
                         .lineLimit(1).minimumScaleFactor(0.48).monospacedDigit()
                     Text("XMR").font(.title3.bold()).opacity(0.76)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 165)
-                if let b = wallet.balance, b.unlockedBalance < b.balance {
+                if wallet.screen != .viewing, let b = wallet.balance, b.unlockedBalance < b.balance {
                     Text("\(wallet.amount(b.balance - b.unlockedBalance)) XMR locked · \(b.blocksToUnlock) blocks")
                         .font(.caption)
                 }
                 HStack(spacing: 10) {
-                    Button { wallet.page = .send } label: { Label("Send", systemImage: "arrow.up.right") }
+                    Button { wallet.navigate(to: .send) } label: { Label("Send", systemImage: "arrow.up.right") }
                         .buttonStyle(ActionStyle())
-                    Button { wallet.page = .receive } label: { Label("Receive", systemImage: "arrow.down.left") }
+                    Button { wallet.navigate(to: .receive) } label: { Label("Receive", systemImage: "arrow.down.left") }
                         .buttonStyle(ActionStyle(prominent: false))
                 }.padding(.top, 5)
             }.foregroundStyle(.white).padding(.horizontal, 25).environment(\.colorScheme, .dark)
@@ -445,17 +484,19 @@ struct TransferDetail: View {
                     }
                 }
             }.frame(height: item.destinations.isEmpty ? 0 : 108)
-            TextField("Private note", text: $note).entry()
+            if wallet.screen == .wallet { TextField("Private note", text: $note).entry() }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save note") {
-                    wallet.run { rpc in
-                        try await rpc.setNote(txid: item.txid, note: note)
-                        try await wallet.storeAndReload(rpc)
-                        dismiss()
-                    }
-                }.disabled(note == item.note || wallet.busy)
+                if wallet.screen == .wallet {
+                    Button("Save note") {
+                        wallet.run { rpc in
+                            try await rpc.setNote(txid: item.txid, note: note)
+                            try await wallet.storeAndReload(rpc)
+                            dismiss()
+                        }
+                    }.disabled(note == item.note || wallet.busy)
+                }
             }
         }.frame(width: 495).padding(28).onAppear { note = item.note }.disableWritingTools()
     }

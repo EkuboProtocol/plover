@@ -213,7 +213,8 @@ enum Regtest {
         try await client.closeWallet()
 
         try await client.openWallet(name: "Recipient", password: password)
-        try await client.refresh()
+        try await viewPayment(client, directory: directory, password: password, id: id,
+                              index: invoice.addressIndex, payment: payment)
         let received = try await client.balance(account: 0)
         try require(received.unlockedBalance == payment.amount, "Recipient amount mismatch.")
         let details = try await client.transfer(txid: id, account: 0)
@@ -226,6 +227,31 @@ enum Regtest {
         try await client.closeWallet()
         try await offlineRoundTrip(client, signer: signer, node: node, password: password,
                                    recipient: recipient, sender: sender)
+    }
+
+    // The recipient hasn't scanned since the sender paid its subaddress.
+    // Verify a real confirmed payment is visible before password recovery.
+    private static func viewPayment(_ client: WalletRPC, directory: URL, password: String, id: String,
+                                    index: UInt32, payment: WalletDestination) async throws {
+        try await client.setupBackgroundSync(name: "Recipient", directory: directory, password: password)
+        try await client.startBackgroundSync(allowViewing: true)
+        try require(try await client.balance(account: 0).balance == 0, "Recipient was already refreshed")
+        try await client.refresh()
+        try require(try await client.balance(account: 0).balance == payment.amount,
+                    "Background view missed the confirmed balance")
+        try require(try await client.accounts().first?.balance == payment.amount,
+                    "Background account summary missed the payment")
+        let history = try await client.transfers(account: 0, includePool: false)
+        try require(history.contains {
+            $0.txid == id && $0.type == "in" && $0.addressIndex == index &&
+            $0.amount == payment.amount && $0.confirmations >= 10
+        }, "Background activity missed the confirmed subaddress payment")
+        do {
+            _ = try await client.prepareTransfer(account: 0, destinations: [payment])
+            throw CheckFailure(errorDescription: "Background view prepared a funded transfer")
+        } catch WalletRPCError.backgroundLocked { }
+        try await client.stopBackgroundSync(password: password)
+        print("OK   Background view showed a confirmed subaddress payment before unlock")
     }
 
     private static func backgroundScan(_ client: WalletRPC, _ node: FakeChain, directory: URL,

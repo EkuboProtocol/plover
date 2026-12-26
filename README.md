@@ -2,7 +2,7 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.4 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.5 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
@@ -17,15 +17,19 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 
 1. A new installation starts on **Stagenet**, which has no monetary value. Check the network shown at the top right before creating or restoring a wallet. The network menu offers **Offline**, **Tor**, or **Local node**.
 2. Create a wallet with a unique password. Plover accepts any nonempty password without a null character. Short passwords give little protection against guessing. Write down the 25 words in order, check the requested words, and keep the backup offline. Wallet names appear in local filenames.
-3. Unlock with **Sync over Tor** for remote sync, or **Offline** for saved balances. Plover connects to a v3 onion node through its own Tor client. The local-node option only reaches a selected port on 127.0.0.1. Existing wallets reopen offline after relaunch or a wallet switch. Saving the password in the local Mac Keychain is optional. You can remove it in Settings.
+3. Unlock with **Sync over Tor** for remote sync, or **Offline** for saved balances. Plover connects to a v3 onion node through its own Tor client. The local-node option only reaches a selected port on 127.0.0.1. After a successful login with automatic Tor, Plover selects it again for that wallet on this Mac. No connection starts until you choose to open or scan. Choosing Offline, a manual node or a local node clears this preference. Saving the password in the local Mac Keychain is optional. You can remove it in Settings.
 4. Watch **Overview** for the scan height, node head, blocks left and estimated time. Wait for sync before sharing an address. Use a new subaddress per payer in **Receive**. Copying an unlabelled address or request reserves it locally. Choose **Mark shared** after showing its QR code. **All** includes primary and used addresses.
 5. Verify every recipient, net amount and fee before confirming a payment. An interrupted submission can still succeed. Check the transaction ID before retrying.
 
-**⌘L** hides wallet details. By default, an online spending wallet keeps scanning in Monero’s view-only mode over the same connection. This keeps the private view key in memory. Choose **⇧⌘L** to stop sync and fully close the wallet. Turn off **Keep syncing while locked** in Settings for that behavior on every lock. An offline wallet, a watch-only wallet, a busy wallet or a failed transition closes fully. Sync can pause when the Mac sleeps.
+### Sync and lock
 
-For a long restore, choose **Sync over Tor → Start sync locked** on the login screen. Enter the wallet password and click **Start sync**, or use Keychain. Plover switches to view-only mode before downloading the first batch, without showing balances or addresses. This option requires an online spending wallet and **Keep syncing while locked**.
+Open an online wallet once. Plover scans automatically. For a long catch-up over Tor, it starts with a view-only Overview before the first download. You can watch incoming payments, switch accounts and search activity without keeping spending access open. The **estimated balance** can include spent funds. Select a wallet action to unlock and return directly to it. Payments still require separate Mac authentication.
 
-While unlocking, Plover waits for Monero to finish the current batch. This can take minutes over Tor. **Cancel unlock** or **Esc** keeps the wallet locked and lets the scan continue. The button disappears once Monero begins checking the password and merging payments. To see the last saved balances without waiting for a slow node, choose **Stop sync and close wallet**, then **Offline** and unlock again. The next scan may repeat work since the last save.
+**Lock after inactivity** defaults to **Never** and **Lock on minimize** is off by default. If you previously set a timer, your choice stays in effect. With Never, an eligible online spending wallet switches to view-only after five idle minutes. Anyone at the unlocked Mac can see the dashboard. Offline spending wallets, busy operations and wallets without background sync close after five idle minutes instead. Set an inactivity timer in **Settings → Privacy** if you want the screen to hide automatically.
+
+**⌘L**, locking your Mac, switching users or sleeping hides wallet details. View-only scanning can continue on the same connection when the Mac is awake. Use **Start sync locked** at login to hide details from the beginning. **⇧⌘L** stops sync and closes the wallet. Turn off **Keep syncing while locked** for this behavior on every lock. Offline and imported watch-only wallets close on lock, as do failed transitions.
+
+While unlocking, Plover waits for Monero to finish the current batch. This can take minutes over Tor. **Cancel unlock** or **Esc** returns you to the previous screen without restoring spending access. Scanning continues. The button disappears once Monero begins checking the password and merging payments. To see the last saved balances without waiting for a slow node, press **⇧⌘L**, then choose **Offline** and unlock again. The next scan may repeat work since the last save.
 
 Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
 
@@ -38,7 +42,7 @@ Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through 
 | Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, reviewed transactions and Mac authentication |
 | Activity | Search, direction filters, confirmations, transaction IDs, local transaction notes, local CSV export and blockchain rescan |
 | Advanced | Freeze or thaw unspent outputs, sign and verify messages, generate and check payment and spend proofs, and offline file signing |
-| Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Automatic lock on inactivity, screen lock, sleep and optionally minimize |
+| Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Automatic view-only sync, locking with macOS, optional inactivity and minimize locks |
 
 ![Plover scan display using simulated progress on a disposable wallet](docs/overview.png)
 
