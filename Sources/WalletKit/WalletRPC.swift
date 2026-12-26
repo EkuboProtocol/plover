@@ -120,7 +120,10 @@ extension WalletRPC {
 
     public func height() async throws -> UInt64 {
         struct Result: Decodable { let height: UInt64 }
-        let result: Result = try await call("get_height")
+        // The engine serves read-only height requests between batches. Over Tor
+        // the end of a header download can occupy the RPC thread for minutes.
+        // The transport still cancels immediately when the wallet locks.
+        let result: Result = try await call("get_height", timeout: 360)
         return result.height
     }
 

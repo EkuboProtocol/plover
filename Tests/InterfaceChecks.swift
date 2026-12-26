@@ -85,8 +85,41 @@ import WalletKit
             wallet.route = .offline
             wallet.height = saved
         }
+        wallet.lockForPrivacy()
+        guard wallet.screen == .welcome else { throw EngineError.engine }
         await wallet.quit()
         guard wallet.scanProgress.head == nil else { throw EngineError.engine }
+        // Exercise the online state machine without a public node. This port
+        // is on loopback, and the wallet is a disposable Stagenet fixture.
+        wallet.route = .local(1)
+        wallet.open("Daily", password: password)
+        try await idle()
+        guard wallet.backgroundPrepared, let active = wallet.rpc else { throw EngineError.engine }
+        wallet.pendingRecipient = "must be cleared"
+        wallet.lockForPrivacy()
+        try await idle()
+        guard wallet.screen == .locked, wallet.rpc == nil, wallet.hasSession, !wallet.canSpend,
+              wallet.balance == nil, wallet.pendingRecipient.isEmpty, wallet.accounts.isEmpty,
+              wallet.addresses.isEmpty, wallet.transfers.isEmpty else { throw EngineError.engine }
+        try await render(wallet, "locked")
+        wallet.resume(password: "wrong")
+        let deadline = clock.now + .seconds(10)
+        while wallet.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        guard wallet.screen == .locked, wallet.failure != nil, !wallet.busy else { throw EngineError.engine }
+        wallet.resume(password: password)
+        try await idle()
+        guard wallet.screen == .wallet, active === wallet.rpc, wallet.addresses.first?.address == primary else {
+            throw EngineError.engine
+        }
+        wallet.lockForPrivacy()
+        try await idle()
+        guard wallet.screen == .locked else { throw EngineError.engine }
+        wallet.resume(password: password)
+        wallet.lockForPrivacy()
+        await wallet.quit()
+        guard wallet.screen == .welcome, !wallet.hasSession, wallet.rpc == nil else { throw EngineError.engine }
+        print("OK   Locked view-only sync, wrong password retry, resume and interrupted unlock")
+        wallet.route = .offline
         wallet.open("Restored", password: password, enrollment: .words(seed, "", nil))
         try await idle()
         wallet.open("Restored", password: password)
@@ -143,6 +176,15 @@ import WalletKit
             }
             guard wallet.lastScan != nil, wallet.height > 3_836_470, wallet.scanProgress.head != nil, wallet.canSpend else { throw EngineError.route }
             print("OK   App completed an onion scan through mainnet block \(wallet.height)")
+            guard let running = wallet.rpc else { throw EngineError.engine }
+            wallet.lockForPrivacy()
+            try await idle()
+            guard wallet.screen == .locked else { throw EngineError.engine }
+            try await Task.sleep(for: .seconds(16))
+            wallet.resume(password: password)
+            try await idle()
+            guard wallet.screen == .wallet, wallet.rpc === running else { throw EngineError.engine }
+            print("OK   Locked and resumed on the same live onion wallet session")
             await wallet.quit()
         }
         if CommandLine.arguments.contains("--tor") || CommandLine.arguments.contains("--stage-tor") {

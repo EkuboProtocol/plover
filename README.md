@@ -2,7 +2,7 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.1 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.2 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
@@ -21,7 +21,9 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 4. Watch **Overview** for the scan height, node head, blocks left and estimated time. Wait for sync before sharing an address. Use a new subaddress per payer in **Receive**. Copying an unlabelled address or request reserves it locally. Choose **Mark shared** after showing its QR code. **All** includes primary and used addresses.
 5. Verify every recipient, net amount and fee before confirming a payment. An interrupted submission can still succeed. Check the transaction ID before retrying.
 
-Press **⌘L** to lock, **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
+**⌘L** hides wallet details. By default, an online spending wallet keeps scanning in Monero’s view-only mode over the same connection. This keeps the private view key in memory. Choose **⇧⌘L** to stop sync and fully close the wallet. Turn off **Keep syncing while locked** in Settings for that behavior on every lock. An offline wallet, a watch-only wallet, a busy wallet or a failed transition closes fully. Sync can pause when the Mac sleeps.
+
+Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
 
 ## Wallet features
 
@@ -82,7 +84,7 @@ scripts/prepare-monero.sh --test-daemon
 swift run WalletChecks --regtest
 ```
 
-The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. The test daemon is never bundled.
+The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. It also confirms that a locked wallet keeps scanning new blocks, rejects spending and invalidates previously reviewed drafts. The test daemon is never bundled.
 
 The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
@@ -96,6 +98,8 @@ The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet 
 * [Third-party notices](ThirdParty) identify the upstream source releases, licenses and verification material. Build scripts pin both hashes and signing keys. Verify the fingerprints independently before trusting a checkout.
 
 ## Distribution
+
+The [manual GitHub workflow](.github/workflows/release.yml) runs from the private repository’s main branch. Its default dry run uses only ad hoc signatures. A signed run uses the restricted `macos-release` environment after the test job passes. It signs with Developer ID, submits the DMG to Apple, staples the ticket, checks Gatekeeper and creates a draft prerelease. The draft remains private for review. See [release instructions](docs/RELEASING.md).
 
 See the [verification and release guide](docs/VERIFY.md) and [Pages setup](docs/PAGES.md). The [static site](docs/index.html) is self-contained.
 

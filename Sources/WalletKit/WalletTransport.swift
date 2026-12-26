@@ -87,25 +87,67 @@ private final class Cancellation: @unchecked Sendable {
 // Only the lock-protected cancellation flags are accessed from other threads.
 private final class Request: @unchecked Sendable {
     let session: Cancellation
+    let access: Cancellation
     let task = Cancellation()
     var data = Data()
-    var cancelled: Bool { session.cancelled || task.cancelled }
+    var cancelled: Bool { session.cancelled || access.cancelled || task.cancelled }
 
-    init(session: Cancellation) { self.session = session }
+    init(session: Cancellation, access: Cancellation) {
+        self.session = session
+        self.access = access
+    }
 
     static func get(_ context: UnsafeMutableRawPointer?) -> Request {
         Unmanaged<Request>.fromOpaque(context!).takeUnretainedValue()
     }
 }
 
-// Rotate inside the serial transport queue, before wallet lifecycle changes.
-// No reviewed draft can cross a close, open or restore on the same RPC process.
+// Drafts cannot cross a wallet change or a lock/unlock boundary.
 private final class WalletGeneration: @unchecked Sendable {
+    private enum Phase { case unlocked, locking, locked, unlocking }
     private let lock = NSLock()
     private var token = UUID()
+    private var phase = Phase.unlocked
+    private var access = Cancellation()
 
     var id: UUID { lock.withLock { token } }
     func rotate() { lock.withLock { token = UUID() } }
+
+    // Revoke even in-flight and queued requests before starting either transition.
+    func beginTransition(locking: Bool) throws {
+        try lock.withLock {
+            guard phase == (locking ? .unlocked : .locked) else { throw WalletRPCError.backgroundLocked }
+            access.cancel()
+            access = Cancellation()
+            token = UUID()
+            phase = locking ? .locking : .unlocking
+        }
+    }
+
+    func finishTransition(locked: Bool) {
+        lock.withLock { phase = locked ? .locked : .unlocked }
+    }
+
+    func authorize(_ method: String) throws -> Cancellation {
+        try lock.withLock {
+            switch phase {
+            case .unlocked:
+                guard method != "start_background_sync", method != "stop_background_sync" else {
+                    throw WalletRPCError.backgroundLocked
+                }
+            case .locking:
+                guard method == "start_background_sync" else { throw WalletRPCError.backgroundLocked }
+            case .locked:
+                // wallet2 still holds the view key and some wallet metadata.
+                // Limit Plover to scanning, checkpointing and shutting down.
+                guard ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"].contains(method)
+                else { throw WalletRPCError.backgroundLocked }
+            case .unlocking:
+                guard method == "stop_background_sync" else { throw WalletRPCError.backgroundLocked }
+            }
+            return access
+        }
+    }
 }
 
 private struct RPCEnvelope<Response: Decodable>: Decodable {
@@ -158,8 +200,27 @@ public final class WalletRPC: Sendable {
 
     public func invalidate() { session.cancel() }
 
-    private func post(_ body: Data, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
-        let request = Request(session: session)
+    func transitionBackground(locking: Bool, operation: () async throws -> Void) async throws {
+        do {
+            try generation.beginTransition(locking: locking)
+            try await operation()
+            try Task.checkCancellation()
+            guard !session.cancelled else { throw CancellationError() }
+            generation.finishTransition(locked: locking)
+        } catch WalletRPCError.server(-22) where !locking {
+            // wallet2 verifies the password before recovering spend authority.
+            generation.finishTransition(locked: true)
+            throw WalletRPCError.server(-22)
+        } catch {
+            // Any other failure leaves the engine's state uncertain. The owner
+            // must shut down the engine and start a new session.
+            invalidate()
+            throw error
+        }
+    }
+
+    private func post(_ body: Data, method: String, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
+        let request = Request(session: session, access: try generation.authorize(method))
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async { [self] in
@@ -202,7 +263,7 @@ public final class WalletRPC: Sendable {
         )
         let rotate = ["create_wallet", "open_wallet", "close_wallet", "generate_from_keys",
                       "restore_deterministic_wallet", "stop_wallet"].contains(method)
-        let data = try await post(body, timeout: timeout, rotate: rotate, expected: expected)
+        let data = try await post(body, method: method, timeout: timeout, rotate: rotate, expected: expected)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let envelope = try? decoder.decode(RPCEnvelope<Response>.self, from: data),
@@ -232,7 +293,7 @@ public final class WalletRPC: Sendable {
 public enum WalletRPCError: LocalizedError, Equatable, Sendable {
     case identity, connection, response, invalidName, invalidPassword, badSeed, keyMismatch
     case invalidAddress, invalidURI, invalidAmount, invalidDraft, relayUnknown
-    case offlineOnly, invalidTransferFile, fingerprintMismatch
+    case offlineOnly, invalidTransferFile, fingerprintMismatch, backgroundLocked
     case server(Int)
 
     public var errorDescription: String? {
@@ -250,6 +311,7 @@ public enum WalletRPCError: LocalizedError, Equatable, Sendable {
         case .invalidDraft: return "This transaction is no longer available. Review a new transaction."
         case .relayUnknown: return "The network may have received this payment. Check your history before sending again."
         case .offlineOnly: return "Open the wallet in Offline mode to sign a file."
+        case .backgroundLocked: return "Unlock the wallet to use this operation."
         case .invalidTransferFile, .server(-39), .server(-40):
             return "Check the file and wallet. Choose an encrypted Monero file for a single payment."
         case .fingerprintMismatch: return "The file fingerprint does not match the offline signer."

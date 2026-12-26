@@ -40,14 +40,18 @@ struct PloverApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
                     if wallet.screen == .wallet { wallet.page = .settings }
-                    else { wallet.networkSheet = true }
-                }.keyboardShortcut(",").disabled(wallet.busy || wallet.screen == .backup)
+                    else if wallet.screen != .locked { wallet.networkSheet = true }
+                }.keyboardShortcut(",").disabled(wallet.busy || wallet.screen == .backup || wallet.screen == .locked)
             }
             CommandMenu("Wallet") {
-                Button("Lock Wallet") { wallet.lock() }.keyboardShortcut("l")
+                Button("Lock Wallet") { wallet.lockForPrivacy() }
+                    .keyboardShortcut("l").disabled(wallet.screen == .locked)
+                Button("Stop Sync and Close Wallet") { wallet.lock() }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
-                Button(wallet.hidden ? "Show Amounts" : "Hide Amounts") { wallet.hidden.toggle() }
+                Button(wallet.screen == .wallet && wallet.hidden ? "Show Amounts" : "Hide Amounts") { wallet.hidden.toggle() }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
+                    .disabled(wallet.screen != .wallet)
                 Button("Refresh") { wallet.refresh() }.keyboardShortcut("r")
                     .disabled(wallet.route == .offline || wallet.screen != .wallet || wallet.syncing)
                 Divider()
@@ -62,6 +66,7 @@ struct PloverApp: App {
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let clearUnlockEntry = Notification.Name("PloverClearUnlockEntry")
     weak var wallet: WalletModel?
     private var activity: TimeInterval = ProcessInfo.processInfo.systemUptime
 
@@ -92,12 +97,17 @@ struct PloverApp: App {
 
     @objc func minimized() { if wallet?.lockOnMinimize == true { lockNow() } }
     @objc func lockNow() {
-        if wallet?.hasSession == true || wallet?.screen != .welcome {
-            wallet?.lock()
-        } else {
-            wallet?.sessionID = UUID()
-        }
         activity = ProcessInfo.processInfo.systemUptime
+        guard let wallet else { return }
+        if wallet.screen == .locked {
+            // A later sleep or idle event must never complete a pending unlock.
+            NotificationCenter.default.post(name: Self.clearUnlockEntry, object: nil)
+            if wallet.resuming { wallet.lock() }
+        } else if wallet.hasSession || wallet.screen != .welcome {
+            wallet.lockForPrivacy()
+        } else {
+            wallet.sessionID = UUID()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -135,6 +145,7 @@ struct RootView: View {
                 case .create, .recover: Setup()
                 case .backup: Backup()
                 case .wallet: Dashboard()
+                case .locked: LockedWallet()
                 }
             }
             .id(wallet.sessionID)
@@ -144,16 +155,21 @@ struct RootView: View {
             .disableWritingTools()
             .tint(.ember)
             .ignoresSafeArea()
-            if let notice = wallet.notice {
+            if wallet.screen != .locked, let notice = wallet.notice {
                 Text(notice).fontWeight(.medium).padding(.horizontal, 18).padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule()).shadow(radius: 8, y: 4)
                     .padding(.bottom, 22).allowsHitTesting(false)
             }
         }
-        .sheet(isPresented: $wallet.networkSheet) { NetworkSettings().environmentObject(wallet) }
+        .sheet(isPresented: Binding(
+            get: { wallet.screen != .locked && wallet.networkSheet },
+            set: { wallet.networkSheet = $0 && wallet.screen != .locked }
+        )) { NetworkSettings().environmentObject(wallet) }
         .alert("Plover", isPresented: Binding(get: { wallet.failure != nil }, set: { if !$0 { wallet.failure = nil } })) {
             Button("OK") { wallet.failure = nil }
-        } message: { Text(wallet.failure ?? "") }
+        } message: {
+            Text(wallet.screen == .locked ? "The wallet is still locked. Try again or stop sync and reopen the wallet." : (wallet.failure ?? ""))
+        }
     }
 }
 

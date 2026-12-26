@@ -13,6 +13,7 @@ body, h1, h2, p { margin: 0; }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.23em; }
 a:hover { text-decoration-thickness: 2px; }
 a:focus-visible { outline: 3px solid #8a300d; outline-offset: 5px; }
+kbd { font: inherit; font-weight: 600; color: var(--ink); white-space: nowrap; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; width: 2rem; }
 .wrap { width: min(72rem, 89%); margin-inline: auto; }
 .coast {

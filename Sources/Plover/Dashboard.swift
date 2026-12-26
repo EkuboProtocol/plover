@@ -53,7 +53,7 @@ struct Dashboard: View {
                     Button { wallet.hidden.toggle() } label: {
                         Image(systemName: wallet.hidden ? "eye.slash" : "eye")
                     }.help(wallet.hidden ? "Show amounts" : "Hide amounts")
-                    Button { wallet.lock() } label: { Image(systemName: "lock") }.help("Lock wallet (⌘L)")
+                    Button { wallet.lockForPrivacy() } label: { Image(systemName: "lock") }.help("Lock wallet (⌘L)")
                 }.font(.system(size: 16)).buttonStyle(.plain)
                     .padding(.horizontal, 32).padding(.top, 43).padding(.bottom, 21)
                 if wallet.syncError && !wallet.syncing && wallet.page != .overview {
@@ -119,13 +119,16 @@ extension WalletAccount {
     var title: String { label.isEmpty ? "Account \(id)" : label }
 }
 
-private struct ScanStatus: View {
+struct ScanStatus: View {
     @EnvironmentObject var wallet: WalletModel
     var compact = false
+    private var locked: Bool { wallet.screen == .locked }
 
     var body: some View {
         Group {
-            if wallet.route == .offline {
+            if wallet.route == .offline && locked {
+                Label("Offline", systemImage: "wifi.slash").foregroundStyle(.secondary)
+            } else if wallet.route == .offline {
                 HStack {
                     Label("Offline · showing saved balances", systemImage: "wifi.slash")
                     Spacer()
@@ -145,16 +148,9 @@ private struct ScanStatus: View {
                                     status(at: tick.date)
                                     Spacer()
                                 }
-                                if wallet.syncError && !wallet.syncing {
-                                    Button("Change node") { wallet.networkSheet = true }
-                                    Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
-                                } else {
-                                    Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                                        .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing)
-                                        .accessibilityLabel("Refresh").help("Refresh (⌘R)")
-                                }
+                                if !locked { controls }
                             }.frame(minHeight: 20)
-                            heights
+                            if !locked { heights }
                         }
                     }
                 }
@@ -162,23 +158,34 @@ private struct ScanStatus: View {
         }.font(.callout).monospacedDigit().lineLimit(1)
     }
 
+    @ViewBuilder private var controls: some View {
+        if wallet.syncError && !wallet.syncing {
+            Button("Change node") { wallet.networkSheet = true }
+            Button("Retry") { wallet.refresh() }.disabled(wallet.busy)
+        } else {
+            Button { wallet.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.plain).disabled(wallet.busy || wallet.syncing)
+                .accessibilityLabel("Refresh").help("Refresh (⌘R)")
+        }
+    }
+
     @ViewBuilder private func status(at date: Date) -> some View {
         if wallet.syncError {
-            Label("Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle.fill")
+            Label(locked ? "Background sync failed" : "Sync failed. Balances may be stale.", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
         } else if let last = wallet.lastScan {
             let stamp = last.formatted(date: .omitted, time: .standard)
             if let head = wallet.scanProgress.head, head < wallet.height {
-                Label("Node behind wallet · scanned at \(stamp)", systemImage: "exclamationmark.triangle.fill")
+                Label(locked ? "Node behind wallet" : "Node behind wallet · scanned at \(stamp)", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
             } else if date.timeIntervalSince(last) > 120 || (wallet.scanProgress.remaining ?? 0) > 0 {
-                Label("Balances may be stale · scanned at \(stamp)", systemImage: "clock.badge.exclamationmark")
+                Label(locked ? "Waiting for sync" : "Balances may be stale · scanned at \(stamp)", systemImage: "clock.badge.exclamationmark")
                     .foregroundStyle(.orange)
             } else if wallet.scanProgress.head == nil {
-                Label("Scanned at \(stamp)", systemImage: "clock").foregroundStyle(.secondary)
+                Label(locked ? "Node height unavailable" : "Scanned at \(stamp)", systemImage: "clock").foregroundStyle(.secondary)
             } else {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Synced with node · \(stamp)")
+                Text(locked ? "Synced with node" : "Synced with node · \(stamp)")
             }
         } else {
             Label("Waiting for sync", systemImage: "clock").foregroundStyle(.secondary)

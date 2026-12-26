@@ -37,7 +37,13 @@ struct Preferences: View {
                 }
                 Toggle("Lock on minimize", isOn: $wallet.lockOnMinimize)
                 Toggle("Hide amounts when opening a wallet", isOn: $wallet.concealOnOpen)
-                Text("Locking ends the wallet session. You can also lock with ⌘L.").foregroundStyle(.secondary)
+                Toggle("Keep syncing while locked", isOn: $wallet.syncWhenLocked)
+                Text("⌘L keeps the connection and view key active for scanning on eligible online wallets. ⇧⌘L closes the wallet and stops sync.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if wallet.syncWhenLocked && !wallet.backgroundPrepared {
+                    Text("This session will close on lock. Reopen a full wallet online to enable background sync.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             Section("Wallet security") {
                 if wallet.savedPassword {
@@ -96,7 +102,7 @@ struct Preferences: View {
                 }
             }
             Section("About Plover") {
-                Text("Plover 0.1.1 · Monero 0.18.5.5 · Tor 0.4.9.18")
+                Text("Plover 0.1.2 · Monero 0.18.5.5 · Tor 0.4.9.18")
                 Text("Independent open-source software. This build has not received an independent security audit. Test recovery before using a wallet.")
                     .foregroundStyle(.secondary)
                 Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.").font(.callout)

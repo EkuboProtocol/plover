@@ -1,79 +1,118 @@
-# Verify Plover 0.1.1 alpha
+# Verify Plover 0.1.2 alpha
 
-This is a private test build. Use a disposable Stagenet wallet. Never enter real recovery words, import a funded wallet or send real money. There has been no independent security audit. Mainnet remains accessible for testing with empty wallets.
+**Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
 
-## Compatibility and trust
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). The previous [0.1.1 development build](VERIFY-0.1.1.md) uses a different certificate and has no notarization.
 
-The app targets macOS 14.0 on Apple silicon. It was tested on macOS 27.3.1, with the bundled arm64 Monero wallet RPC 0.18.5.5 and Tor 0.4.9.18. The deployment target alone does not demonstrate that every earlier macOS version works. See [system requirements](../README.md#system-requirements).
+## Expected release
 
-This alpha uses an **Apple Development** signature with hardened runtime on the app and helpers. It has **no Developer ID signature, secure timestamp or Apple notarization**. The macOS distribution assessments with `spctl` rejected the app and DMG on the test Mac. The code signatures and image integrity checks passed. See [Apple’s distribution requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Do not disable Gatekeeper, remove quarantine or grant blanket Keychain access to run this build. Developers can [build from source](../README.md#build-on-macos).
+| Item | Expected value |
+| --- | --- |
+| Disk image | `Plover-0.1.2-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.2) and the attached `SHA256SUMS` file |
+| App identifier | `com.moodysalem.Plover` |
+| Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
+| Apple Team ID | `25NDUU3KKC` |
+| Notarization | Apple ticket stapled to the final DMG |
 
-The expected bundle identifier is `com.moodysalem.Plover`. The development Team ID is `25NDUU3KKC`. The SHA-256 fingerprint of the development leaf certificate for this build is
+The SHA-256 fingerprint of the leaf signing certificate for the DMG, app and four helpers is
 
 ```text
-AE:B9:EB:39:D0:DA:99:1E:DD:74:7B:84:96:B5:76:CF:43:FA:7F:47:2E:C0:66:5C:B9:2E:F4:79:C9:F2:16:72
+7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 ```
 
-The expected SHA-256 digest of the 17,133,335-byte alpha image is
+Confirm the fingerprint and release digest with the maintainer through an independent channel. An attacker who controls the repository could replace both the download and its checksum. The certificate fingerprint and disk image digest identify different things.
 
-```text
-2d300a3cdb1a9e962dd50359ea123e5e56acc2bc4e30c9fb041e5eaf6d0a6e3e  Plover-0.1.1-arm64.dmg
-```
+## Check the download before opening it
 
-## Check a downloaded image
-
-Download the DMG and `SHA256SUMS` into an empty folder. Compare the digest and signer fingerprint with values obtained from the maintainer over an independent channel. If a repository is compromised, an attacker can replace the checksum alongside the download. A valid signature alone does not prove that the source matches the build.
-
-In Terminal, from that folder, run the following checks. Stop on any mismatch.
+Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.1-arm64.dmg
+image=Plover-0.1.2-arm64.dmg
 shasum -a 256 "$image"
-shasum -a 256 -c SHA256SUMS
+cat SHA256SUMS
 hdiutil verify "$image"
 codesign --verify --strict --verbose=2 "$image"
 codesign -dv --verbose=4 "$image"
+spctl --assess --type open --context context:primary-signature --verbose=4 "$image"
 ```
 
-Mount the image read-only. Use the actual mount path that `hdiutil` prints if the default volume name is already taken. Inspect the app and its helpers before opening anything.
+Compare both checksum lines with the release notes. The signatures should show the expected authority, team and a secure timestamp. Gatekeeper should accept the image as notarized Developer ID software. With Apple's `stapler` tool installed, also run `xcrun stapler validate "$image"` to check the attached ticket. Only the DMG needs this step.
+
+## Inspect the app and helpers
+
+The commands below mount the verified DMG read-only at a fresh path, check the app and its four bundled helpers, and unmount the image. They require a matching checksum, app identifier, version and signing certificate. Review the commands before running them.
 
 ```sh
-hdiutil attach -readonly -nobrowse -noautoopen "$image"
-app="/Volumes/Plover 0.1.1/Plover.app"
+/bin/bash <<'VERIFY'
+set -euo pipefail
+image=Plover-0.1.2-arm64.dmg
+expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
+digest=$(shasum -a 256 "$image")
+[[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
+work=$(mktemp -d)
+volume="$work/volume"
+mounted=0
+cleanup() {
+    if [[ "$mounted" == 1 ]]; then hdiutil detach "$volume" || return 1; fi
+    find "$work" -maxdepth 1 -type f -name 'leaf-*' -delete
+    if [[ -d "$volume" ]]; then rmdir "$volume"; fi
+    rmdir "$work"
+}
+trap cleanup EXIT
+mkdir "$volume"
+
+verify_signer() {
+    local file="$1" actual
+    echo "Verifying $file"
+    codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "25NDUU3KKC"' "$file"
+    codesign -dv --verbose=4 "$file" 2>&1 | grep '^Timestamp='
+    codesign -d --extract-certificates="$work/leaf-" "$file"
+    actual=$(openssl x509 -inform der -in "$work/leaf-0" -noout -fingerprint -sha256)
+    [[ "${actual#*=}" == "$expected" ]] || { echo 'Unexpected signer'; exit 1; }
+    find "$work" -maxdepth 1 -type f -name 'leaf-*' -delete
+}
+
+verify_signer "$image"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$volume" "$image"
+mounted=1
+app="$volume/Plover.app"
+plist="$app/Contents/Info.plist"
+[[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.2 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
-codesign -dv --verbose=4 "$app"
-certs=$(mktemp -d)
-for file in "$image" "$app" "$app"/Contents/Resources/runtime/bin/*; do
-    codesign --verify --strict "$file" || break
-    codesign -d --extract-certificates="$certs/leaf-" "$file" || break
-    openssl x509 -inform der -in "$certs/leaf-0" -noout -fingerprint -sha256 || break
+verify_signer "$app"
+bin="$app/Contents/Resources/runtime/bin"
+[[ "$(find "$bin" -mindepth 1 -maxdepth 1 | wc -l)" -eq 4 ]]
+for helper in guardian monero-wallet-rpc tor libevent-2.1.7.dylib; do
+    verify_signer "$bin/$helper"
 done
-find "$certs" -type f -name 'leaf-*' -delete
-rmdir "$certs"
-hdiutil detach "/Volumes/Plover 0.1.1"
+spctl --assess --type execute --verbose=4 "$app"
+echo 'App and helper checks passed.'
+VERIFY
 ```
 
-All six checks should show the same leaf fingerprint. The app should contain only four files in its runtime bin directory, `guardian`, `monero-wallet-rpc`, `tor` and `libevent-2.1.7.dylib`.
+If all checks pass, reopen the verified DMG and drag Plover to Applications. If macOS rejects the download, stop and report the failure without sharing wallet data.
 
-## Rebuild and inspect
+## Test the lock behavior
 
-Check out the source revision recorded in the release notes. Review [Monero staging](../scripts/prepare-monero.sh), [Tor staging](../scripts/prepare-tor.sh), [app packaging](../scripts/build.sh), [DMG packaging](../scripts/dmg.sh) and [third-party notices](../ThirdParty/). The build verifies downloaded archives against pinned hashes and upstream OpenPGP material before it extracts the programs. Packaging replaces code signatures, so use the original verified staging files when comparing upstream hashes. Signed artifacts and disk images are not byte-for-byte reproducible.
+Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node and wait for scanning to begin. **Settings → Privacy → Keep syncing while locked** is on by default.
 
-To package a fresh test build with a local signing identity, set `SIGN_IDENTITY` to the certificate name or fingerprint, then run
+* **⌘L** hides the wallet. On eligible online wallets, the scanner keeps the private view key in memory and can continue checking for incoming payments. The lock screen shows sync progress. A node can still observe traffic while the wallet is locked.
+* **⇧⌘L** or **Stop sync and close wallet** ends the session and stops the scanner. Use this option before leaving the Mac if you want all scanning to stop.
 
-```sh
-export SIGN_IDENTITY
-scripts/build.sh --versioned
-export PLOVER_TEST_BUNDLE="$PWD/dist/Plover-0.1.1.app"
-scripts/check-interface.sh
-scripts/dmg.sh dist/Plover-0.1.1.app
-```
+Offline and view-only wallets close on lock. Plover also closes the wallet if it is busy, background sync is disabled or the switch to background scanning fails. If you enable background scanning in Settings, reopen the wallet online to prepare it.
 
-The [test commands](../README.md#verification) cover offline recovery, sandbox boundaries, amounts, subaddresses, Keychain storage, Tor routing, head reporting and fake-chain spending. Tests use disposable wallets. A test of the Keychain item lifecycle simulates the authentication decision. It does not confirm every interactive Mac authentication prompt.
+See the [privacy model](../SECURITY.md) for the limits of local protection and network privacy.
+
+## Review the source
+
+Use the exact source commit linked from the release. Review [Monero staging](../scripts/prepare-monero.sh), [Tor staging](../scripts/prepare-tor.sh), [app packaging](../scripts/build.sh), [DMG packaging](../scripts/dmg.sh), [release automation](../scripts/release-macos.sh) and [third-party notices](../ThirdParty/). The release workflow requires a private repository and stages a draft. It calculates the published digest after attaching the notarization ticket, which changes the DMG.
+
+[Build from source](../README.md#build-on-macos) and run the [test commands](../README.md#verification). Use the original verified staging files for comparisons with upstream hashes. Packaging replaces code signatures, and the final signed image is not byte-for-byte reproducible.
 
 ## Before public distribution
 
-* Commission an independent review of the recovery bridge, local authentication, Keychain access, payment review, signing and subprocess isolation. Publish the exact reviewed revision, scope and unresolved issues. No V12 review is claimed.
-* Confirm the signing identity through an independent channel. Rebuild with a Developer ID Application identity and `SIGN_TIMESTAMP=1`. Pass `--timestamp` to the DMG script. Follow [Apple’s notarization instructions](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Staple and validate the ticket, regenerate the checksum for the final image and retest the downloaded artifact with Gatekeeper.
-* Verify on the oldest supported macOS version and a clean user account, including real Mac authentication, locked Keychain, unavailable Tor and interrupted sync. Reconfirm bundled version support, upstream notices and corresponding sources.
-* Check release links, update the signer and build disclosures, and provide a private security-reporting channel. Follow [the Pages guide](PAGES.md) after approval.
+* Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, unavailable Tor, background scanning, full close and interrupted sync.
+* Arrange independent review of recovery, local authentication, Keychain access, payment review, signing, background sync and subprocess isolation. Publish the exact revision, scope and unresolved issues.
+* Confirm the upstream notices and corresponding sources, establish a private security-reporting channel and review the release links. Follow the [Pages guide](PAGES.md) after approval.

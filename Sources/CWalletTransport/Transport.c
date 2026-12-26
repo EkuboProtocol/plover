@@ -71,7 +71,7 @@ bool wallet_transport_post(
     // Monero serves requests and background block batches on the same thread.
     // TLS negotiation can be queued behind a slow Tor read. A short timeout
     // is appropriate only for the initial get_version readiness probe.
-    SET(CURLOPT_CONNECTTIMEOUT, timeout_seconds < 120 ? timeout_seconds : 120L);
+    SET(CURLOPT_CONNECTTIMEOUT, timeout_seconds < 360 ? timeout_seconds : 360L);
     SET(CURLOPT_TIMEOUT, timeout_seconds);
     SET(CURLOPT_NOPROGRESS, 0L);
     SET(CURLOPT_XFERINFOFUNCTION, progress);

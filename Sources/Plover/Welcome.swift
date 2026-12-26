@@ -141,6 +141,77 @@ struct Welcome: View {
     }
 }
 
+/// Only the view-only scanner remains active. Do not include wallet identifiers,
+/// account details, absolute scan heights or the configured node on this screen.
+struct LockedWallet: View {
+    @EnvironmentObject var wallet: WalletModel
+    @ViewState private var password = ""
+    @FocusState private var focus: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Shore(compact: true).frame(width: 330).clipped()
+            VStack(alignment: .leading, spacing: 22) {
+                Brand()
+                Spacer()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Wallet locked").font(.system(size: 32, weight: .semibold)).tracking(-0.9)
+                    Text("Background sync can scan for payments in view-only mode. Unlock to see your wallet.")
+                        .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("View-only sync", systemImage: "lock.shield").font(.headline)
+                        Spacer()
+                        Text(wallet.route.title).foregroundStyle(.secondary)
+                    }
+                    if wallet.busy && !wallet.progress.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(wallet.progress).font(.callout)
+                        }.frame(minHeight: 20)
+                    } else {
+                        ScanStatus()
+                    }
+                }.card(16)
+                VStack(spacing: 12) {
+                    if wallet.savedPassword {
+                        Button {
+                            password = ""
+                            wallet.resumeFromKeychain()
+                        } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
+                            .buttonStyle(ActionStyle(wide: true))
+                    }
+                    SecureField("Wallet password", text: $password)
+                        .entry().focused($focus).onSubmit(unlock)
+                        .onAppear { focus = !wallet.busy }
+                        .onChange(of: wallet.busy) { _, busy in focus = !busy }
+                    Button(action: unlock) {
+                        Label(wallet.savedPassword ? "Unlock with password" : "Unlock", systemImage: "lock.open")
+                    }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true))
+                        .disabled(password.isEmpty)
+                }.disabled(wallet.busy)
+                Spacer()
+                Button("Stop sync and close wallet") {
+                    password = ""
+                    wallet.lock()
+                }.buttonStyle(.link).help("Stop sync and close wallet (⇧⌘L)")
+            }
+            .frame(maxWidth: 430).padding(.horizontal, 42).padding(.vertical, 42)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.clearUnlockEntry)) { _ in password = "" }
+        .onDisappear { password = "" }
+    }
+
+    private func unlock() {
+        guard wallet.screen == .locked, !wallet.busy, !password.isEmpty else { return }
+        wallet.resume(password: password)
+        password = ""
+    }
+}
+
 struct NetworkSettings: View {
     @EnvironmentObject var wallet: WalletModel
     @Environment(\.dismiss) var dismiss
@@ -198,6 +269,7 @@ struct NetworkSettings: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(active ? "Lock and apply" : "Apply") {
+                    guard wallet.screen != .locked else { return }
                     let next: Route = method == 0 ? .tor(endpoint) : (method == 1 ? .local(UInt16(port) ?? 0) : .offline)
                     if active { wallet.lock() }
                     wallet.chain = chain

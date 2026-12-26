@@ -31,15 +31,15 @@ enum Regtest {
         exec "${0%/*}/engine" --allow-mismatched-daemon-version "$@"
         """.write(to: wrapper, atomically: false, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
-        let wallet = Backend(binaries: root,
-                             vault: Vault(root: root.appendingPathComponent("Wallets")))
+        let vault = Vault(root: root.appendingPathComponent("Wallets"))
+        let wallet = Backend(binaries: root, vault: vault)
         let cold = Backend(binaries: runtime, vault: Vault(root: root.appendingPathComponent("Offline")))
         do {
             // Regtest uses mainnet address prefixes and a separate local chain.
             // The only outbound socket allowed by Backend is this loopback port.
             let client = try await wallet.start(chain: .main, route: .local(daemon.port))
             let signer = try await cold.start(chain: .main, route: .offline)
-            try await exercise(client, signer, daemon)
+            try await exercise(client, signer, daemon, directory: vault.folder(.main))
             await cold.stop()
             await wallet.stop()
         } catch {
@@ -144,7 +144,8 @@ enum Regtest {
         }
     }
 
-    private static func exercise(_ client: WalletRPC, _ signer: WalletRPC, _ node: FakeChain) async throws {
+    private static func exercise(_ client: WalletRPC, _ signer: WalletRPC, _ node: FakeChain,
+                                 directory: URL) async throws {
         let seed = try Polyseed.recover(PolyseedTests.english).mnemonic
         let password = UUID().uuidString
         try await client.restoreWallet(name: "Recipient", password: password, seed: seed,
@@ -177,6 +178,8 @@ enum Regtest {
         let payment = WalletDestination(address: invoice.address, amount: XMR.scale + 1)
         let preview = try await client.prepareTransfer(account: 0, destinations: [payment], subtractFee: true)
         try require(preview.amount + preview.fee == payment.amount, "Net payment plus fee is incorrect.")
+        try await backgroundScan(client, node, directory: directory, password: password, sender: sender,
+                                 payment: payment, preview: preview)
         let draft = try await client.prepareTransfer(account: 0, destinations: [payment], indices: [0])
         try require(draft.amount == payment.amount && draft.fee > 0, "Payment preview mismatch.")
         try node.checkPool(0)
@@ -213,6 +216,37 @@ enum Regtest {
         try await client.closeWallet()
         try await offlineRoundTrip(client, signer: signer, node: node, password: password,
                                    recipient: recipient, sender: sender)
+    }
+
+    private static func backgroundScan(_ client: WalletRPC, _ node: FakeChain, directory: URL,
+                                       password: String, sender: String, payment: WalletDestination,
+                                       preview: WalletDraft) async throws {
+        let startingBalance = try await client.balance(account: 0).balance
+        let target = try await client.height() + 2
+        try await client.setupBackgroundSync(name: "Sender", directory: directory, password: password)
+        try await client.startBackgroundSync()
+        try await client.autoRefresh(true, period: 1)
+        try node.generate(2, to: sender)
+        for _ in 0..<50 {
+            if try await client.height() == target { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        try await client.autoRefresh(false)
+        try require(try await client.height() == target, "Background sync did not scan new blocks")
+        try await client.store()
+        do {
+            _ = try await client.prepareTransfer(account: 0, destinations: [payment])
+            throw CheckFailure(errorDescription: "Locked wallet prepared a funded transfer")
+        } catch WalletRPCError.backgroundLocked { }
+        try await client.stopBackgroundSync(password: password)
+        try require(try await client.balance(account: 0).balance > startingBalance,
+                    "Unlock did not process background payments")
+        do {
+            try await client.relay(preview)
+            throw CheckFailure(errorDescription: "Lock preserved a signed payment draft")
+        } catch WalletRPCError.invalidDraft { }
+        try node.checkPool(0)
+        print("OK   Locked wallet scanned new blocks, recovered funds and invalidated its previous draft")
     }
 
     // Spend the recipient's single output using a freshly restored, separately

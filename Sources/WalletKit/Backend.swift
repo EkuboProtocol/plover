@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// An instance can start exactly one session. Lock revokes the RPC client and
+/// An instance can start exactly one session. Full close revokes the RPC client and
 /// closes its supervisor pipe, even if a refresh is currently blocked on Tor.
 public actor Backend {
     private let binaries: URL

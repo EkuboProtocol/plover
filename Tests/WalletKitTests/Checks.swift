@@ -25,6 +25,8 @@ func require(_ condition: Bool, _ message: String) throws {
             print("OK   Tor configuration and bootstrap parser")
             try await RPCTests.run()
             print("OK   Wallet operations")
+            try await BackgroundSyncTests.run()
+            print("OK   Locked RPC access, password unlock and background wallet restart")
             if CommandLine.arguments.contains("--regtest") {
                 try await Regtest.run()
                 print("OK   Isolated regtest payments")
