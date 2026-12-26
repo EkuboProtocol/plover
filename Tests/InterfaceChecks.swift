@@ -67,6 +67,29 @@ import WalletKit
         guard !files.contains(where: { $0.hasSuffix(".address.txt") }) else { throw EngineError.files }
         let next = WalletModel(storage: wallet.vault.root, runtime: wallet.binaries)
         guard next.chain == .stage, next.route == .offline, next.names.count == 2 else { throw EngineError.files }
+        if CommandLine.arguments.contains("--onion-restore") {
+            // Exercise the actual UI model, including the offline-only restore
+            // and re-open, against a second catalog node. Use a recent mainnet
+            // checkpoint only for this newly generated, never-funded fixture.
+            wallet.chain = .main
+            wallet.route = .tor(Chain.main.onions[2])
+            wallet.open("Ephemeral", password: password, enrollment: .words(seed, "", 3_836_470))
+            try await idle()
+            print("Restored a disposable wallet offline. Opening with a second catalog onion.")
+            wallet.open("Ephemeral", password: password)
+            let start = clock.now
+            while wallet.busy, start.duration(to: clock.now) < .seconds(150) {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !wallet.busy, wallet.screen == .wallet else { throw EngineError.engine }
+            print("Opened wallet with Tor in \(start.duration(to: clock.now))")
+            while wallet.lastScan == nil && !wallet.syncError && start.duration(to: clock.now) < .seconds(240) {
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            guard wallet.lastScan != nil, wallet.height > 3_836_470, wallet.canSpend else { throw EngineError.route }
+            print("OK   App completed an onion scan through mainnet block \(wallet.height)")
+            await wallet.quit()
+        }
         if CommandLine.arguments.contains("--tor") {
             let network = Backend(binaries: wallet.binaries, vault: wallet.vault)
             do {

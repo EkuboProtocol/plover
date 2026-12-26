@@ -73,7 +73,7 @@ swift run WalletChecks --regtest
 
 The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change, proofs and the two-wallet offline signing flow. The test daemon is never bundled.
 
-The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
+The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
 ### Blood and upstream sources
 
