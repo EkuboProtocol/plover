@@ -314,7 +314,9 @@ import WalletKit
                 wallet.navigate(to: .settings)
                 try require(wallet.page == .settings && wallet.screen == .wallet, "Settings interrupted scanning")
                 distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
-                try await idle()
+                // Observe the lock immediately. Waiting for the engine to
+                // finish its current batch can miss the entire sleep assertion
+                // when that batch also reaches the tip.
                 let current = wallet.sessionID
                 let limit = clock.now + .seconds(540)
                 var reportedActivity = false
@@ -328,16 +330,18 @@ import WalletKit
                                 wallet.rpc == nil && wallet.balance == nil && wallet.addresses.isEmpty &&
                                 wallet.transfers.isEmpty && !wallet.canSpend, "Lock did not preserve a private scan")
                     if wallet.preventingIdleSleep && !reportedActivity {
-                        print("OK   Locked wallet catching up over Tor with idle sleep prevented")
+                        print("OK   Wallet hidden during Tor catch-up with idle sleep prevented")
                         reportedActivity = true
                         system.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
                     }
-                    if wallet.height > 3_836_470, wallet.height == wallet.scanProgress.head,
+                    if !wallet.busy, !wallet.hidingDuringTransition,
+                       wallet.height > 3_836_470, wallet.height == wallet.scanProgress.head,
                        !wallet.scanProgress.isEstimate, !wallet.preventingIdleSleep,
                        !wallet.syncing, !wallet.syncError, wallet.lastScan != nil { break }
                     try await Task.sleep(for: .milliseconds(250))
                 }
-                try require(clock.now < limit && reportedActivity, "Locked restore did not reach a confirmed height")
+                try require(clock.now < limit, "Locked restore did not reach a confirmed height")
+                try require(reportedActivity, "No sleep assertion observed during locked restore")
                 withExtendedLifetime(delegate) {}
                 print("OK   Reached node height \(wallet.height) while locked and released idle sleep prevention")
                 try await render(wallet, "locked-at-tip")
