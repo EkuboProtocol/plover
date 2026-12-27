@@ -530,7 +530,8 @@ import WalletKit
                 await wallet.quit()
                 await wallet.checkSavedPassword()
                 try await wallet.forgetPassword()
-                guard wallet.credential == .generated, await item.kind() == .generated else { throw EngineError.files }
+                try require(wallet.credential == .generated, "Wallet did not find its generated Keychain password")
+                try require(await item.kind() == .generated, "The generated Keychain password was removed")
                 if creating { try await render(wallet, "keychain") }
                 let password = try await item.password(kind: .generated) { /* simulated Mac authorization */ }
                 wallet.open(name, password: password)
@@ -546,9 +547,9 @@ import WalletKit
                         try await wallet.changePassword(client, current: "wrong", new: "a")
                         throw CheckFailure(errorDescription: "Wrong password accepted")
                     } catch is WalletRPCError {}
-                    guard await item.kind() == .generated else { throw EngineError.files }
+                    try require(await item.kind() == .generated, "Rejected password change removed the Keychain item")
                     try await wallet.changePassword(client, current: password, new: "a")
-                    guard await item.kind() == nil, wallet.credential == nil else { throw EngineError.files }
+                    try require(await item.kind() == nil && wallet.credential == nil, "Custom password left a stale Keychain item")
                     await wallet.quit()
                     wallet.open(name, password: "a")
                     try await idle()

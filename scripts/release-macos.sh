@@ -25,6 +25,7 @@ cd "${GITHUB_WORKSPACE:?}"
 stage="$RUNNER_TEMP/plover-release-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 keychain="$stage/signing.keychain-db"
 mountpoint="$stage/volume"
+runner_keychains=()
 cleanup() {
     [[ -d "$stage" && ! -L "$stage" ]] || return 0
     local failed=0
@@ -33,6 +34,11 @@ cleanup() {
     fi
     if [[ -e "$keychain" ]]; then
         security delete-keychain "$keychain" || failed=1
+    fi
+    if (( ${#runner_keychains[@]} )); then
+        # The signed tests use disposable items in the hosted runner's login
+        # keychain. Deleting the isolated signing keychain leaves an empty list.
+        security list-keychains -d user -s "${runner_keychains[@]}" || failed=1
     fi
     find -x "$stage" -depth -delete || failed=1
     return "$failed"
@@ -71,7 +77,12 @@ sign_release() {
         fail "Missing Developer ID certificate, password or team ID."
     printf '%s' "$p12" | /usr/bin/base64 -D > "$stage/certificate.p12"
     unset p12
-    local pass identity requirement
+    local pass identity requirement entry
+    while IFS= read -r entry; do
+        [[ "$entry" == /* ]] || fail "Unexpected runner keychain path."
+        runner_keychains+=("$entry")
+    done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"$//')
+    (( ${#runner_keychains[@]} )) || fail "Runner keychain list unavailable."
     pass=$(/usr/bin/openssl rand -hex 32)
     echo "::add-mask::$pass"
     security create-keychain -p "$pass" "$keychain"

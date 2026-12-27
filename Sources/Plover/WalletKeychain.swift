@@ -70,7 +70,10 @@ struct WalletKeychain: Sendable, Hashable {
             var item = query(kind)
             item[kSecAttrLabel as String] = "Plover wallet password"
             item[kSecValueData as String] = bytes
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Failure.unavailable }
+            // macOS can write to a default keychain excluded from its search
+            // list. Do not publish a wallet that we cannot find a password for.
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess,
+                  status(kind) == errSecSuccess else { throw Failure.unavailable }
         }
     }
 
