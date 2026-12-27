@@ -1,4 +1,4 @@
-name: macOS alpha
+name: macOS release
 
 on:
   workflow_dispatch:
@@ -27,7 +27,6 @@ jobs:
   checks:
     if: >-
       github.repository == 'EkuboProtocol/plover' &&
-      github.event.repository.private == true &&
       github.event.repository.default_branch == 'main' &&
       github.ref == 'refs/heads/main'
     permissions:
@@ -47,7 +46,6 @@ jobs:
     if: >-
       inputs.dry_run == false &&
       github.repository == 'EkuboProtocol/plover' &&
-      github.event.repository.private == true &&
       github.event.repository.default_branch == 'main' &&
       github.ref == 'refs/heads/main'
     environment: macos-release
@@ -83,7 +81,7 @@ jobs:
       - name: Remove temporary credentials on failure or cancellation
         if: always()
         run: scripts/release-macos.sh cleanup
-      - name: Stage a private draft prerelease at the tested commit
+      - name: Stage a draft release at the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-macos.sh draft

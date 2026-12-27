@@ -20,7 +20,7 @@ repo=EkuboProtocol/plover
    "${GITHUB_REPOSITORY:-}" == "$repo" && "${GITHUB_REF:-}" == refs/heads/main &&
    "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS &&
    "${RUNNER_ARCH:-}" == ARM64 && "${RUNNER_TEMP:-}" == /* ]] ||
-    fail "Run the macOS alpha workflow on the private repository's main branch."
+    fail "Run the macOS release workflow on EkuboProtocol/plover's main branch."
 cd "${GITHUB_WORKSPACE:?}"
 stage="$RUNNER_TEMP/plover-release-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 keychain="$stage/signing.keychain-db"
@@ -60,8 +60,8 @@ preflight() {
     # List releases with write access to include drafts. An API error must
     # never be mistaken for an available version.
     gh api "repos/$repo" | jq -e --arg repo "$repo" \
-        '.full_name == $repo and .private == true and .default_branch == "main"' >/dev/null ||
-        fail "A private EkuboProtocol/plover repository with main as default is required."
+        '.full_name == $repo and .default_branch == "main"' >/dev/null ||
+        fail "EkuboProtocol/plover with main as default branch is required."
     [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]] ||
         fail "The main branch has moved. Start a new run."
     gh api --paginate "repos/$repo/git/matching-refs/tags/$tag" |
@@ -146,9 +146,7 @@ draft() {
     [[ "$(cat dist/SHA256SUMS)" == "$digest  $filename" ]] || fail "Wrong release checksum."
     preflight
     gh release create "$tag" "$image" dist/SHA256SUMS --repo "$repo" --target "$GITHUB_SHA" \
-        --draft --prerelease --title "Plover $version alpha" --notes-file - <<EOF
-For disposable Stagenet wallets only. Never enter a real seed or send funds.
-
+        --draft --title "Plover $version" --notes-file - <<EOF
 Apple silicon, macOS 14 or later. Developer ID signed and notarized.
 [Source](https://github.com/$repo/tree/$GITHUB_SHA) · [Verification](https://github.com/$repo/blob/$GITHUB_SHA/docs/VERIFY.md)
 
@@ -158,7 +156,7 @@ EOF
         jq -se --arg tag "$tag" --arg sha "$GITHUB_SHA" --arg name "$filename" \
             --arg digest "sha256:$digest" --arg sums "sha256:$sums" '
             [.[][] | select(.tag_name == $tag)] | length == 1 and
-            (.[0] | .draft and .prerelease and .target_commitish == $sha and
+            (.[0] | .draft and (.prerelease | not) and .target_commitish == $sha and
               (.assets | length == 2 and all(.[]; .state == "uploaded") and
                 any(.[]; .name == $name and .digest == $digest) and
                 any(.[]; .name == "SHA256SUMS" and .digest == $sums)))' >/dev/null ||
