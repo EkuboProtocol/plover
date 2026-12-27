@@ -4,30 +4,56 @@ import WalletKit
 struct Preferences: View {
     @EnvironmentObject var wallet: WalletModel
     @ViewState private var rescan = false
+    @ViewState private var editingPassword = false
+    @ViewState private var revealed: RevealedSecret?
 
     var body: some View {
         Form {
             Section("Connection") {
                 HStack {
                     Text("\(wallet.chain.rawValue) · \(wallet.route.title)")
+                    if wallet.route.usesTor {
+                        Text(wallet.route == .automaticTor ? "Automatic" : "Manual").foregroundStyle(.secondary)
+                    }
                     Spacer()
                     if wallet.route == .automaticTor, wallet.connectedOnion != nil {
                         Button("Switch node") { wallet.switchNode() }
-                            .help("Compare other Tor nodes and switch to a responsive one.")
                     }
-                    Button("Connection…") { wallet.networkSheet = true }
+                    Button("Change…") { wallet.networkSheet = true }.accessibilityLabel("Change connection")
                 }
                 if let node = wallet.connectedOnion {
-                    DisclosureGroup("Node details") {
-                        LabeledContent("Selection", value: wallet.route == .automaticTor ? "Automatic" : "Manual")
-                        HStack {
-                            Text(node).font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
-                            CopyButton(value: node)
-                        }
+                    HStack {
+                        Text(verbatim: node).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        CopyButton(value: node).accessibilityLabel("Copy node address")
                     }
                 } else if case .local(let port) = wallet.route {
                     Text("127.0.0.1:\(String(port))").font(.body.monospaced())
                 }
+            }
+            Section {
+                HStack {
+                    Text(wallet.credential == nil ? "Wallet password" : "Mac Keychain")
+                    Spacer()
+                    if wallet.credential == .saved {
+                        Button("Forget saved password") {
+                            wallet.run { _ in
+                                try await wallet.forgetPassword()
+                                wallet.toast("Removed from Keychain")
+                            }
+                        }
+                    }
+                    Button(wallet.credential == .generated ? "Set password…" : "Change password…") {
+                        editingPassword = true
+                    }
+                }
+                if !wallet.watchOnly { secretRow(.phrase) }
+                secretRow(.view)
+                if !wallet.watchOnly { secretRow(.spend) }
+            } header: {
+                Text("Wallet security")
+            } footer: {
+                Text("Only reveal secrets in private. Mac authentication shows one item for 60 seconds.")
             }
             Section {
                 Toggle("Hide amounts when opening a wallet", isOn: $wallet.concealOnOpen)
@@ -40,10 +66,8 @@ struct Preferences: View {
             } header: {
                 Text("Privacy")
             } footer: {
-                if wallet.idleMinutes == 0 {
-                    Text(wallet.watchOnly
-                         ? "Lock your Mac or press ⌘L to hide this wallet."
-                         : "Anyone using this wallet can sign payments until you lock your Mac or press ⌘L.")
+                if wallet.idleMinutes == 0 && !wallet.watchOnly {
+                    Text("Anyone using this wallet can sign payments until you lock your Mac or press ⌘L.")
                 }
             }
             Section {
@@ -53,155 +77,188 @@ struct Preferences: View {
             } header: {
                 Text("Background sync")
             } footer: {
-                Text(syncNote)
+                if wallet.route == .offline { Text("Offline wallets close when locked.") }
+                else if !wallet.syncWhenLocked { Text("Locking closes the wallet and stops syncing.") }
+                else if !wallet.backgroundPrepared { Text("Reopen the wallet online to sync while locked.") }
             }
-            WalletSecurityControls()
             Section {
-                DisclosureGroup("Wallet maintenance") {
-                    Button("Show wallet folder in Finder") {
-                        NSWorkspace.shared.open(wallet.vault.folder(wallet.chain))
-                    }
+                HStack {
+                    Button("Show wallet folder") { NSWorkspace.shared.open(wallet.vault.folder(wallet.chain)) }
+                    Spacer()
                     Button("Rescan blockchain…") { rescan = true }
                         .disabled(wallet.syncing || wallet.route == .offline)
                 }
-                DisclosureGroup("About Plover") {
-                    Text("Plover 0.1.7 · Monero 0.18.5.5 · Tor 0.4.9.18")
-                    Text("Independent open-source software. This alpha has not received an independent security audit.")
-                    Text("Includes Polyseed © 2020–2021 tevador and data from Feather Wallet.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Button("Show licenses") {
-                        if let resources = Bundle.main.resourceURL {
-                            NSWorkspace.shared.open(resources.appendingPathComponent("ThirdParty"))
-                        }
+            }
+            HStack(spacing: 12) {
+                Shore(icon: true).frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Plover 0.1.8 alpha").font(.headline)
+                    Text("Monero 0.18.5.5 · Tor 0.4.9.18").foregroundStyle(.secondary)
+                    Text("Unaudited. Use test funds only.").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Licenses") {
+                    if let resources = Bundle.main.resourceURL {
+                        NSWorkspace.shared.open(resources.appendingPathComponent("ThirdParty"))
                     }
+                }
+            }.accessibilityElement(children: .contain).accessibilityLabel("About Plover")
+        }
+        .formStyle(.grouped).padding(.horizontal, 8).disabled(wallet.busy)
+        .sheet(isPresented: $editingPassword) { PasswordEditor().environmentObject(wallet) }
+        .sheet(item: $revealed) { item in
+            SecretView(item: item)
+                .task {
+                    try? await Task.sleep(for: .seconds(60))
+                    if !Task.isCancelled { revealed = nil }
+                }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in revealed = nil }
+        .onDisappear { revealed = nil }
+        .alert("Rescan blockchain?", isPresented: $rescan) {
+            Button("Cancel", role: .cancel) {}
+            Button("Rescan") {
+                wallet.run { rpc in
+                    wallet.lastScan = nil
+                    try await rpc.rescanBlockchain()
+                    try await wallet.storeAndReload(rpc)
+                    wallet.toast("Rescan completed")
                 }
             }
-        }.formStyle(.grouped).padding(.horizontal, 8).disabled(wallet.busy)
-            .alert("Rescan blockchain?", isPresented: $rescan) {
-                Button("Cancel", role: .cancel) {}
-                Button("Rescan") {
-                    wallet.run { rpc in
-                        wallet.lastScan = nil
-                        try await rpc.rescanBlockchain()
-                        try await wallet.storeAndReload(rpc)
-                        wallet.toast("Rescan completed")
-                    }
-                }
-            } message: { Text("The wallet will rebuild its transaction history from the restore height. This can take a long time over Tor.") }
+        } message: { Text("Rebuilding your transaction history from the restore height can take a long time over Tor.") }
     }
 
-    private var syncNote: String {
-        if wallet.route == .offline { return "Offline wallets close when locked." }
-        guard wallet.syncWhenLocked else { return "Locking closes the wallet and stops syncing." }
-        guard wallet.backgroundPrepared else { return "Reopen the wallet online to enable sync while locked." }
-        return wallet.keepAwake
-            ? "The screen can sleep while Plover syncs with your view key. Press ⇧⌘L to stop syncing."
-            : "Plover can scan with your view key while locked until the Mac sleeps."
+    private func secretRow(_ kind: RevealedSecret.Kind) -> some View {
+        HStack {
+            Text(kind.rawValue)
+            Spacer()
+            Button("Show…") {
+                wallet.run { rpc in
+                    try await wallet.authenticate("Show your \(kind.rawValue.lowercased()) in Plover")
+                    try Task.checkCancellation()
+                    let value: String
+                    switch kind {
+                    case .phrase where !wallet.watchOnly: value = try await rpc.seed()
+                    case .view: value = try await rpc.viewKey()
+                    case .spend where !wallet.watchOnly: value = try await rpc.spendKey()
+                    default: return
+                    }
+                    try Task.checkCancellation()
+                    guard NSApp.isActive, wallet.screen == .wallet, wallet.page == .settings, wallet.rpc === rpc else { return }
+                    revealed = RevealedSecret(kind: kind, value: value)
+                }
+            }.accessibilityLabel("Show \(kind.rawValue.lowercased())")
+        }
     }
 }
 
-private struct WalletSecurityControls: View {
+struct PasswordEditor: View {
     @EnvironmentObject var wallet: WalletModel
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var current = ""
     @ViewState private var password = ""
-    @ViewState private var newPassword = ""
-    @ViewState private var confirmation = ""
-    @ViewState private var changing = false
-    @ViewState private var showKeys = false
-    @ViewState private var secret = ""
-    @ViewState private var secretTitle = ""
-    @ViewState private var warning = false
-    @ViewState private var expiration: Task<Void, Never>?
+    @ViewState private var confirm = ""
+    @ViewState private var errorMessage: String?
+    private enum Input { case current, new, confirm }
+    @FocusState private var focus: Input?
+
+    private var managed: Bool { wallet.credential == .generated }
+    private var valid: Bool {
+        (managed || !current.isEmpty) && passwordIssue(password, confirmation: confirm) == nil
+    }
 
     var body: some View {
-        Section("Wallet security") {
-            if wallet.savedPassword {
-                Button("Forget saved password on this Mac") {
-                    wallet.run { _ in
-                        try await wallet.forgetPassword()
-                        wallet.toast("Removed from Keychain")
-                    }
-                }
-                Text("Plover asks for Mac authentication before using your saved password. Changing it removes the saved copy.")
-                    .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 18) {
+            Text(managed ? "Set wallet password" : "Change wallet password").font(.title2.bold())
+            if wallet.credential != nil {
+                Text(managed ? "You’ll use this password instead of your Mac login." : "Changing your password removes the saved copy from Keychain.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            DisclosureGroup("Change password", isExpanded: $changing) {
-                SecureField("Current password", text: $password)
-                SecureField("New password", text: $newPassword)
-                SecureField("Confirm password", text: $confirmation)
-                let issue = passwordIssue(newPassword, confirmation: confirmation)
-                if let issue, !newPassword.isEmpty || !confirmation.isEmpty {
-                    Text(issue).foregroundStyle(.secondary)
-                }
-                Button("Change password") {
-                    wallet.run { rpc in
-                        defer { password = ""; newPassword = ""; confirmation = "" }
-                        try await rpc.changePassword(old: password, new: newPassword)
-                        if wallet.savedPassword {
-                            do { try await wallet.forgetPassword() }
-                            catch {
-                                wallet.failure = "Password changed. Remove the old saved password in Keychain Access."
-                                return
-                            }
-                        }
-                        try await rpc.store()
-                        changing = false
-                        wallet.toast("Password changed")
-                    }
-                }.disabled(password.isEmpty || issue != nil)
-            }.onChange(of: changing) { _, expanded in
-                if !expanded { password = ""; newPassword = ""; confirmation = "" }
+            if !managed { field("Current password", $current, .current) }
+            field("New password", $password, .new)
+            field("Confirm new password", $confirm, .confirm)
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red)
+            } else if !confirm.isEmpty, let issue = passwordIssue(password, confirmation: confirm) {
+                Text(issue).foregroundStyle(.red)
             }
-            DisclosureGroup(wallet.watchOnly ? "View key" : "Recovery phrase and keys", isExpanded: $showKeys) {
-                if secret.isEmpty {
-                    HStack {
-                        if !wallet.watchOnly { reveal("Recovery phrase") }
-                        reveal("Private view key")
-                        if !wallet.watchOnly { reveal("Private spend key") }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(secretTitle).font(.headline)
-                        Text(secret).font(.body.monospaced()).privacySensitive()
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Hide now") { hide() }
-                    }
-                }
-                Text("Mac authentication reveals one item for one minute.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if !wallet.watchOnly {
-                    Text("Keep your original words and offset. The exported Monero phrase already includes the offset. Leave the offset empty when restoring from that phrase.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }.onChange(of: showKeys) { _, shown in if !shown { hide() } }
-        }.onDisappear { hide() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hide() }
-            .alert("Reveal \(secretTitle.lowercased())?", isPresented: $warning) {
-                Button("Cancel", role: .cancel) {}
-                Button("Authenticate") {
-                    wallet.run { rpc in
-                        try await wallet.authenticate("Reveal your \(secretTitle.lowercased()) in Plover")
-                        let value: String
-                        switch secretTitle {
-                        case "Recovery phrase" where !wallet.watchOnly: value = try await rpc.seed()
-                        case "Private view key": value = try await rpc.viewKey()
-                        case "Private spend key" where !wallet.watchOnly: value = try await rpc.spendKey()
-                        default: return
-                        }
-                        try Task.checkCancellation()
-                        guard NSApp.isActive, showKeys, wallet.screen == .wallet,
-                              wallet.page == .settings, wallet.rpc === rpc else { return }
-                        secret = value
-                        expiration = Task {
-                            try? await Task.sleep(for: .seconds(60))
-                            if !Task.isCancelled { secret = "" }
-                        }
-                    }
-                }
-            } message: { Text("Make sure nobody can see or record your screen. Sharing wallet secrets can reveal payments or give someone control of all funds.") }
+            HStack {
+                if wallet.busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(managed ? "Set password" : "Change password", action: save)
+                    .keyboardShortcut(.defaultAction).disabled(!valid)
+            }.controlSize(.large)
+        }
+        .padding(28).frame(width: 440).disabled(wallet.busy).interactiveDismissDisabled(wallet.busy)
+        .onAppear { focus = managed ? .new : .current }
+        .onDisappear { current = ""; password = ""; confirm = "" }
     }
 
-    private func reveal(_ name: String) -> some View {
-        Button(name + "…") { secretTitle = name; warning = true }
+    private func field(_ label: String, _ text: Binding<String>, _ input: Input) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).fontWeight(.medium).accessibilityHidden(true)
+            SecureField("", text: text).accessibilityLabel(label).privacySensitive()
+                .textFieldStyle(.roundedBorder).controlSize(.large).focused($focus, equals: input)
+                .onChange(of: text.wrappedValue) { errorMessage = nil }
+                .onSubmit {
+                    switch input {
+                    case .current: focus = .new
+                    case .new: focus = .confirm
+                    case .confirm: save()
+                    }
+                }
+        }
     }
-    private func hide() { expiration?.cancel(); secret = "" }
+
+    private func save() {
+        guard valid, !wallet.busy else { return }
+        wallet.run { rpc in
+            do {
+                var old = current
+                if managed {
+                    old = try await wallet.keychain.password(kind: .generated) {
+                        try await wallet.authenticate("Set a password for your Plover wallet")
+                    }
+                }
+                try await wallet.changePassword(rpc, current: old, new: password)
+                try Task.checkCancellation()
+                dismiss()
+                wallet.toast("Password updated")
+            } catch {
+                if !Task.isCancelled { errorMessage = wallet.errorText(error) }
+            }
+        }
+    }
+}
+
+struct RevealedSecret: Identifiable {
+    enum Kind: String { case phrase = "Recovery phrase", view = "Private view key", spend = "Private spend key" }
+    let kind: Kind
+    let value: String
+    var id: Kind { kind }
+}
+
+struct SecretView: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: RevealedSecret
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(item.kind.rawValue).font(.title2.bold())
+            if item.kind == .phrase {
+                RecoveryWords(words: item.value.split(separator: " ").map(String.init))
+                Text("Store these words offline. This phrase already includes any seed offset. Leave the offset blank when restoring it.")
+            } else {
+                Text(verbatim: item.value).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).card()
+                Text(item.kind == .spend ? "Anyone with this key can spend your funds." : "Anyone with this key can see incoming payments.")
+            }
+            HStack {
+                Text("Hides after 60 seconds or when you leave Plover.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Hide now") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.privacySensitive().padding(28).frame(width: item.kind == .phrase ? 680 : 548)
+    }
 }

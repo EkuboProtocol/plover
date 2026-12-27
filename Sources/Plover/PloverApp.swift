@@ -229,7 +229,7 @@ struct CopyButton: View {
     @EnvironmentObject var wallet: WalletModel
     let value: String
     var body: some View {
-        Button { wallet.copy(value) } label: { Image(systemName: "doc.on.doc") }
+        Button { wallet.copy(value) } label: { Label("Copy", systemImage: "doc.on.doc").labelStyle(.iconOnly) }
             .buttonStyle(.borderless).help("Copy on this Mac for 60 seconds")
     }
 }

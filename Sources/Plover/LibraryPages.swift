@@ -5,7 +5,7 @@ struct CoinsPage: View {
     @EnvironmentObject private var wallet: WalletModel
     @ViewState private var query = ""
     @ViewState private var filter = Status.all
-    @ViewState private var expanded: String?
+    @ViewState private var detail: WalletOutput?
     @ViewState private var loading = true
     @ViewState private var failed = false
     @ViewState private var revision = 0
@@ -51,6 +51,7 @@ struct CoinsPage: View {
                     ForEach(Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize()
                 Button { revision += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Reload outputs")
                     .help("Reload outputs from this wallet").disabled(wallet.busy || loading)
             }
             Text(wallet.watchOnly
@@ -88,44 +89,46 @@ struct CoinsPage: View {
             }
         }
         .padding(.horizontal, 32).padding(.bottom, 23)
+        .sheet(item: $detail) { coin in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Output details").font(.title.bold())
+                Text("\(wallet.amount(coin.amount)) XMR").font(.title2.monospacedDigit())
+                LabeledContent("Block", value: coin.blockHeight.formatted())
+                if let address = addresses[coin.addressIndex] { identifier("Address", address.address) }
+                identifier("Transaction ID", coin.txHash)
+                identifier("Output public key", coin.pubkey)
+                HStack {
+                    Spacer()
+                    Button("Close") { detail = nil }.keyboardShortcut(.cancelAction)
+                }
+            }.frame(width: 495).padding(28).disableWritingTools()
+        }
         .task(id: Refresh(account: wallet.account, scan: wallet.lastScan, revision: revision, switching: wallet.changingNode)) { await load() }
     }
 
     private func row(_ coin: WalletOutput, address: WalletAddress?) -> some View {
         let status = Status.of(coin)
         let title = address?.label.trimmed ?? ""
-        let showing = expanded == coin.id
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 15) {
-                Button {
-                    expanded = showing ? nil : coin.id
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: showing ? "chevron.down" : "chevron.right")
-                            .font(.caption).frame(width: 11).foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(title.isEmpty ? "Address \(coin.addressIndex)" : title)
-                                .lineLimit(1).fontWeight(.medium)
-                            Text("Block \(coin.blockHeight.formatted()) · \(status.rawValue)")
-                                .foregroundStyle(coin.frozen ? Color.blue : Color.secondary).font(.caption)
-                        }
-                        Spacer()
-                        Text("\(wallet.amount(coin.amount)) XMR")
-                            .font(.body.monospacedDigit().weight(.medium)).lineLimit(1)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                if !wallet.watchOnly {
-                    Button(coin.frozen ? "Thaw" : "Freeze") { toggle(coin) }
-                        .frame(width: 64)
-                        .disabled(loading || wallet.busy || wallet.syncing || coin.keyImage.isEmpty)
-                }
-            }
-            if showing {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let address { identifier("Address", address.address) }
-                    identifier("Transaction ID", coin.txHash)
-                    identifier("Output public key", coin.pubkey)
-                }.card(14)
+        return HStack(spacing: 15) {
+            Button { detail = coin } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title.isEmpty ? "Address \(coin.addressIndex)" : title)
+                            .lineLimit(1).fontWeight(.medium)
+                        Text("Block \(coin.blockHeight.formatted()) · \(status.rawValue)")
+                            .foregroundStyle(coin.frozen ? Color.blue : Color.secondary).font(.caption)
+                    }
+                    Spacer()
+                    Text("\(wallet.amount(coin.amount)) XMR")
+                        .font(.body.monospacedDigit().weight(.medium)).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint("Show output details")
+            if !wallet.watchOnly {
+                Button(coin.frozen ? "Thaw" : "Freeze") { toggle(coin) }
+                    .frame(width: 64)
+                    .disabled(loading || wallet.busy || wallet.syncing || coin.keyImage.isEmpty)
             }
         }.padding(.vertical, 14)
     }

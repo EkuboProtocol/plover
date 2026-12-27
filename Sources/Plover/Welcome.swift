@@ -192,7 +192,7 @@ private struct UnlockForm: View {
     @FocusState private var focus: Bool
     var scanOnly = false
 
-    private var keychain: Bool { wallet.savedPassword && !usePassword }
+    private var keychain: Bool { wallet.credential != nil && !usePassword }
     private var locked: Bool { wallet.screen == .locked }
 
     var body: some View {
@@ -201,16 +201,17 @@ private struct UnlockForm: View {
                 SecureField("Wallet password", text: $password).entry().focused($focus)
                     .onSubmit(unlock).onAppear { focus = !wallet.busy }
                     .onChange(of: wallet.busy) { _, busy in focus = !busy }
-                if !wallet.savedPassword && !locked {
+                if wallet.credential == nil && !locked {
                     Toggle("Save password in this Mac’s Keychain", isOn: $remember)
                         .help("Requires Mac authentication to unlock. Keep your offline backup.")
                 }
             }
             Button(action: unlock) {
-                Label(scanOnly ? "Start sync" : keychain ? "Unlock with Keychain" : "Unlock",
+                Label(scanOnly ? "Start sync" : "Unlock",
                       systemImage: keychain ? "key.fill" : scanOnly ? "lock.shield" : "lock.open")
             }.buttonStyle(ActionStyle(wide: true)).disabled(!keychain && password.isEmpty)
-            if wallet.savedPassword {
+                .keyboardShortcut(.defaultAction)
+            if wallet.credential == .saved {
                 Button(keychain ? "Use password" : "Use Keychain") {
                     password = ""
                     usePassword.toggle()
@@ -229,7 +230,7 @@ private struct UnlockForm: View {
             else { wallet.unlockFromKeychain(startLocked: scanOnly) }
         } else if !password.isEmpty {
             if locked { wallet.resume(password: password) }
-            else { wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword, startLocked: scanOnly) }
+            else { wallet.open(wallet.name, password: password, remember: remember && wallet.credential == nil, startLocked: scanOnly) }
         }
         password = ""
     }
@@ -343,6 +344,7 @@ struct Setup: View {
     @ViewState private var name = ""
     @ViewState private var password = ""
     @ViewState private var confirm = ""
+    @ViewState private var customPassword = false
     @ViewState private var keys = false
     @ViewState private var phrase = ""
     @ViewState private var offset = ""
@@ -369,7 +371,7 @@ struct Setup: View {
                 return "Enter a numeric block height or leave it blank."
             }
         }
-        return passwordIssue(password, confirmation: confirm)
+        return customPassword ? passwordIssue(password, confirmation: confirm) : nil
     }
 
     var body: some View {
@@ -386,15 +388,21 @@ struct Setup: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(recovering ? "Restore wallet" : "Create wallet").font(.system(size: 29, weight: .semibold))
                         Field("Wallet name · visible on this Mac") {
-                            TextField("Personal", text: $name).entry()
+                            TextField("Wallet name", text: $name).entry().accessibilityLabel("Wallet name")
                         }
                         if recovering { recoveryFields }
-                        Field("Wallet password") {
+                        Picker("Unlock with", selection: $customPassword) {
+                            Text("Mac Keychain").tag(false)
+                            Text("Wallet password").tag(true)
+                        }.pickerStyle(.segmented)
+                            .onChange(of: customPassword) { password = ""; confirm = "" }
+                        if customPassword {
                             SecureField("New wallet password", text: $password).entry()
                             SecureField("Confirm password", text: $confirm).entry()
+                        } else {
+                            Text("Use Touch ID or your Mac password. Keep your \(keys ? "original keys" : "recovery phrase") safe in case you lose access to this Mac.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        Text("Your password encrypts this wallet on disk. Choose a unique one and keep an offline backup.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 6).padding(.horizontal, 1)
                 }.scrollIndicators(.automatic)
                 HStack {
@@ -405,18 +413,21 @@ struct Setup: View {
                         Text(issue).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Button(recovering ? "Restore offline" : "Create and back up") {
+                    Button(recovering ? "Restore wallet" : "Create wallet") {
                         var enrollment: Enrollment = .new
                         if recovering {
                             let h = byDate ? wallet.chain.restoreHeight(on: date) : UInt64(height)
                             enrollment = keys ? .keys(address.trimmed, view, spend, h ?? 0)
                                 : .words(words.joined(separator: " "), offset, h)
                         }
-                        wallet.open(name, password: password, enrollment: enrollment)
+                        wallet.open(name, password: customPassword ? password : nil, enrollment: enrollment)
                         password = ""; confirm = ""; phrase = ""; offset = ""; view = ""; spend = ""
                     }.buttonStyle(ActionStyle()).disabled(issue != nil || wallet.busy)
+                        .keyboardShortcut(.defaultAction)
                 }
             }.frame(maxWidth: 530).padding(38).frame(maxWidth: .infinity)
+        }.onAppear {
+            if name.isEmpty && wallet.names.isEmpty { name = "Personal" }
         }
     }
 
@@ -472,15 +483,7 @@ struct Backup: View {
                     SecureField("Word \(checks[i]+1)", text: $answers[i]).entry()
                 }
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 18) {
-                    ForEach(words.indices, id: \.self) { i in
-                        HStack(spacing: 8) {
-                            Text("\(i+1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Text(words[i]).font(.system(size: 15, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }.card().privacySensitive()
+                RecoveryWords(words: words)
             }
             HStack {
                 if verifying { Button("Review words") { verifying = false; answers = ["", "", ""] } }
@@ -500,5 +503,21 @@ struct Backup: View {
                 }.buttonStyle(ActionStyle())
             }
         }.frame(maxWidth: 715).padding(44)
+    }
+}
+
+struct RecoveryWords: View {
+    let words: [String]
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 18) {
+            ForEach(words.indices, id: \.self) { i in
+                HStack(spacing: 8) {
+                    Text("\(i+1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(verbatim: words[i]).font(.system(size: 15, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 0)
+                }.accessibilityElement(children: .combine)
+            }
+        }.card().privacySensitive()
     }
 }

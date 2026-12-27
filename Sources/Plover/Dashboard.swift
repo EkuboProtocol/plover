@@ -7,7 +7,6 @@ struct Dashboard: View {
     @ViewState private var editingAccount = false
     @ViewState private var newAccount = false
     @ViewState private var label = ""
-    @ViewState private var advanced = false
 
     private func navigation(_ page: Page) -> some View {
         Button { wallet.navigate(to: page) } label: {
@@ -20,6 +19,8 @@ struct Dashboard: View {
                 .background(wallet.page == page ? Color.primary.opacity(0.08) : .clear,
                             in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).disabled(wallet.busy && !wallet.changingNode)
+            .accessibilityLabel(Text(page.rawValue))
+            .accessibilityAddTraits(wallet.page == page ? .isSelected : [])
     }
 
     var body: some View {
@@ -34,21 +35,10 @@ struct Dashboard: View {
                 navigation(.overview)
                 navigation(.send)
                 navigation(.receive)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { advanced.toggle() }
-                } label: {
-                    HStack(spacing: 11) {
-                        Image(systemName: "ellipsis.circle").frame(width: 21)
-                        Text("Advanced")
-                        Spacer()
-                        Image(systemName: advanced ? "chevron.up" : "chevron.down").font(.caption)
-                    }.padding(.horizontal, 11).frame(height: 37).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
-                if advanced {
-                    navigation(.coins)
-                    navigation(.sign)
-                    navigation(.tools)
-                }
+                Divider().padding(.vertical, 8)
+                navigation(.coins)
+                navigation(.sign)
+                navigation(.tools)
                 Spacer(minLength: 8)
                 navigation(.settings)
                 Divider().padding(.vertical, 8)
@@ -75,8 +65,10 @@ struct Dashboard: View {
                     if wallet.watchOnly { Text("View-only").fontWeight(.medium).foregroundStyle(.orange) }
                     Button { wallet.hidden.toggle() } label: {
                         Image(systemName: wallet.hidden ? "eye.slash" : "eye")
-                    }.help(wallet.hidden ? "Show amounts" : "Hide amounts")
-                    Button { wallet.lockForPrivacy() } label: { Image(systemName: "lock") }.help("Lock wallet (⌘L)")
+                    }.accessibilityLabel(wallet.hidden ? "Show amounts" : "Hide amounts")
+                        .help(wallet.hidden ? "Show amounts" : "Hide amounts")
+                    Button { wallet.lockForPrivacy() } label: { Image(systemName: "lock") }
+                        .accessibilityLabel("Lock wallet").help("Lock wallet (⌘L)")
                 }.font(.system(size: 16)).buttonStyle(.plain)
                     .padding(.horizontal, 32).padding(.top, 43).padding(.bottom, 21)
                 if wallet.screen == .wallet && wallet.syncError && !wallet.syncing && wallet.page != .overview {
@@ -102,21 +94,17 @@ struct Dashboard: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .onChange(of: wallet.page, initial: true) { _, page in
-            if [.sign, .tools, .coins].contains(page) { advanced = true }
-        }
         .alert(newAccount ? "Create account" : "Rename account", isPresented: $editingAccount) {
             TextField("Account name", text: $label)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
-                wallet.run { rpc in
-                    if newAccount {
+                if newAccount {
+                    wallet.run { rpc in
                         let id = try await rpc.createAccount(label: label.trimmed)
                         try await wallet.storeAndReload(rpc, account: id)
-                    } else {
-                        try await rpc.labelAccount(account: wallet.account, label: label.trimmed)
-                        try await wallet.storeAndReload(rpc)
                     }
+                } else {
+                    wallet.rename(label.trimmed)
                 }
             }.disabled(label.trimmed.isEmpty)
         }
@@ -339,6 +327,7 @@ struct Overview: View {
                 }.labelsHidden().fixedSize()
                 if wallet.screen == .wallet {
                     Button { exporting = true } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel("Export filtered activity as CSV")
                         .help("Export filtered activity as CSV").disabled(items.isEmpty)
                 }
             }.padding(.top, 7)

@@ -13,7 +13,6 @@ struct SendPage: View {
     }
     @EnvironmentObject var wallet: WalletModel
     @ViewState private var rows = [Recipient()]
-    @ViewState private var advanced = false
     @ViewState private var priority: UInt32 = 0
     @ViewState private var source: UInt32?
     @ViewState private var deduction = FeeDeduction.none
@@ -70,17 +69,7 @@ struct SendPage: View {
             }
         } else {
             ForEach($rows) { recipient($0) }
-            DisclosureGroup(isExpanded: $advanced) {
-                options
-            } label: {
-                HStack {
-                    Text("Advanced")
-                    if !advanced {
-                        if priority != 0 { Text("\(speeds[Int(priority)]) fee").foregroundStyle(.secondary) }
-                        if let source { Text("From subaddress \(source)").foregroundStyle(.secondary) }
-                    }
-                }
-            }
+            options.disabled(wallet.hidden)
             HStack {
                 if wallet.hidden {
                     Button("Show amounts to review") { wallet.hidden = false }.buttonStyle(.link)
@@ -112,7 +101,7 @@ struct SendPage: View {
                 }
                 if rows.count > 1 {
                     Button { rows.removeAll { $0.id == item.id } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).help("Remove recipient")
+                        .buttonStyle(.borderless).accessibilityLabel("Remove recipient").help("Remove recipient")
                 }
             }
             TextField("Monero address or payment request", text: row.address, axis: .vertical)
@@ -133,7 +122,7 @@ struct SendPage: View {
                         if deduction == .maximum && value != row.amount.wrappedValue { deduction = .none }
                         row.amount.wrappedValue = value
                     }
-                )).textFieldStyle(.plain).font(.title2.monospacedDigit())
+                )).textFieldStyle(.plain).font(.title2.monospacedDigit()).accessibilityLabel("Amount in XMR")
                 Text("XMR").fontWeight(.medium)
                 if rows.count == 1 && source == nil {
                     Button("Max") {
@@ -174,7 +163,7 @@ struct SendPage: View {
                     ForEach(wallet.addresses) { address in Text(address.title).tag(Optional(address.id)) }
                 }.frame(maxWidth: 260)
             }
-        }.padding(.vertical, 12)
+        }
     }
 
     private func parse(_ id: UUID) {
@@ -269,23 +258,15 @@ struct ReceivePage: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let address = selected {
-                    paymentCode(address)
-                    if !scanned {
-                        Label("Sync before sharing. Earlier payments may still be missing.", systemImage: "clock")
-                            .foregroundStyle(.secondary)
-                    } else if address.isUnassigned {
-                        Text("Copying reserves the address. If someone scans the code, choose Mark shared.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Use a fresh address for each payer to keep payments separate.").foregroundStyle(.secondary)
-                    }
-                }
-                DisclosureGroup("Manage addresses") { addressList }
-            }.padding(.horizontal, 32).padding(.bottom, 24)
+        VStack(alignment: .leading, spacing: 18) {
+            if let address = selected {
+                paymentCode(address)
+                Text(scanned ? "Use a different address for each payer." : "Sync before sharing. Earlier payments may still be missing.")
+                    .foregroundStyle(.secondary)
+            }
+            addressList
         }
+        .padding(.horizontal, 32).padding(.bottom, 24)
         .onChange(of: selected?.address) { clearRequest() }
         .onChange(of: showAll) { _, all in if !all { index = selected?.id } }
         .onChange(of: wallet.hidden) { _, hidden in if hidden { clearRequest() } }
@@ -309,16 +290,19 @@ struct ReceivePage: View {
             TextField("Optional label", text: $label)
             Button("Cancel", role: .cancel) { }
             Button("Save") {
-                wallet.run { rpc in
-                    if creating {
-                        let a = try await rpc.createAddress(account: wallet.account, label: label.trimmed)
+                if creating {
+                    let account = wallet.account
+                    wallet.run { rpc in
+                        let a = try await rpc.createAddress(account: account, label: label.trimmed)
+                        try Task.checkCancellation()
+                        guard wallet.rpc === rpc, wallet.account == account else { return }
+                        if !wallet.addresses.contains(where: { $0.id == a.id }) { wallet.addresses.append(a) }
                         index = a.id
                         query = ""
-                    } else if let index {
-                        // A scan can mark the edited address used while the alert is open.
-                        try await rpc.labelAddress(account: wallet.account, index: index, label: label.trimmed)
+                        try await rpc.store()
                     }
-                    try await wallet.storeAndReload(rpc)
+                } else if let index {
+                    wallet.rename(label.trimmed, address: index)
                 }
             }
         }
@@ -340,13 +324,11 @@ struct ReceivePage: View {
                     Text(address.title).font(.headline).lineLimit(1)
                     if address.id > 0 {
                         Button { edit(address) } label: { Image(systemName: "pencil") }
-                            .buttonStyle(.plain).help("Edit subaddress label")
+                            .buttonStyle(.borderless).accessibilityLabel("Edit address label").help("Edit address label")
                     }
                     Spacer()
                     if address.used || address.id == 0 {
                         Text("Reuse risk").foregroundStyle(.orange)
-                    } else if !address.isUnassigned {
-                        Text("Reserved").foregroundStyle(.secondary)
                     }
                 }
                 Text(address.address).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
@@ -359,79 +341,51 @@ struct ReceivePage: View {
                     Button("Add amount…") { amount = ""; addingAmount = true }
                         .buttonStyle(.link).disabled(wallet.hidden)
                 }
-                HStack(spacing: 14) {
-                    Button(payment == nil ? "Copy address" : "Copy request") {
-                        share(address, text: payment?.uri ?? address.address)
-                    }.buttonStyle(ActionStyle())
-                    if address.isUnassigned {
-                        Button("Mark shared") { share(address, text: nil) }
-                            .help("Reserve this QR address locally so it won’t be suggested next time.")
-                    } else {
-                        Button("Fresh address") { index = nil }
-                            .disabled(!wallet.addresses.contains(where: \.isUnassigned))
-                    }
-                }
+                Button(payment == nil ? "Copy address" : "Copy request") {
+                    wallet.copy(payment?.uri ?? address.address)
+                }.buttonStyle(ActionStyle())
             }
         }.frame(maxWidth: .infinity, alignment: .leading).card()
     }
 
     private var addressList: some View {
         let current = selected?.id
-        return VStack(spacing: 10) {
-            HStack {
+        return VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Text("Addresses").font(.headline)
                 Picker("Address list", selection: $showAll) {
                     Text(scanned ? "Unused" : "Receiving").tag(false)
                     Text("All").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     .help("All includes the primary address and previously used subaddresses.")
                 Spacer()
-                TextField("Search addresses", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 190)
+                TextField("Search addresses", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 170)
                 Button { creating = true; label = ""; editing = true } label: {
                     Label("New address", systemImage: "plus")
                 }
             }
-            LazyVStack(spacing: 3) {
-                ForEach(filtered) { a in
-                    Button { index = a.id } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(a.title).fontWeight(.medium)
-                                Text(a.address.abbreviated).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            }.lineLimit(1)
-                            Spacer()
-                            Text(a.used ? "Used" : a.id == 0 ? "Primary" : !a.label.isEmpty ? "Reserved" : scanned ? "Unused" : "Unverified")
-                                .foregroundStyle(.secondary).font(.caption)
-                            Image(systemName: current == a.id ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(current == a.id ? Color.ember : Color.secondary)
-                        }.padding(12).contentShape(Rectangle())
-                            .background(current == a.id ? Color.mist : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain)
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(filtered) { a in
+                        Button { index = a.id } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: current == a.id ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(current == a.id ? Color.ember : Color.secondary)
+                                    .accessibilityHidden(true)
+                                Text(a.title).fontWeight(.medium).lineLimit(1)
+                                if a.used { Text("Used").font(.caption).foregroundStyle(.secondary) }
+                                Spacer()
+                                Text(a.address.abbreviated).monospaced().foregroundStyle(.secondary).fixedSize()
+                            }.padding(.horizontal, 12).frame(minHeight: 38).contentShape(Rectangle())
+                                .background(current == a.id ? Color.mist : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                        }.buttonStyle(.plain).accessibilityAddTraits(current == a.id ? .isSelected : [])
+                    }
                 }
             }
-        }.padding(.vertical, 12)
-    }
-
-    private func share(_ address: WalletAddress, text: String?) {
-        guard address.isUnassigned else {
-            if let text { wallet.copy(text) }
-            return
-        }
-        // Only publish the clipboard after the reservation has been saved.
-        // Keep this QR selected for the payer until the user leaves Receive.
-        let account = wallet.account
-        index = address.id
-        wallet.run { rpc in
-            try await rpc.labelAddress(account: account, index: address.id, label: "Shared")
-            try await wallet.storeAndReload(rpc)
-            try Task.checkCancellation()
-            guard wallet.account == account, wallet.page == .receive, selected?.address == address.address else { return }
-            if wallet.hidden && text != nil && text != address.address { return }
-            if let text { wallet.copy(text) }
-            else { wallet.toast("Marked as shared") }
         }
     }
 
-    func edit(_ address: WalletAddress) { index = address.id; creating = false; label = address.label; editing = true }
+    private func edit(_ address: WalletAddress) { index = address.id; creating = false; label = address.label; editing = true }
 }
 
 private struct QRCode: View {

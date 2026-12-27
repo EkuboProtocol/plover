@@ -5,16 +5,26 @@ import WalletKit
 
 /// Use the Mac login keychain with its default code-signing ACL. Plover is
 /// distributed outside the App Store without a Keychain access-group profile.
-/// Only a verified wallet password is eligible for this opt-in feature.
 struct WalletKeychain: Sendable, Hashable {
+    enum Kind: Sendable, Equatable { case saved, generated }
+
     enum Failure: LocalizedError {
         case unavailable
         var errorDescription: String? {
-            "Plover couldn’t access the local Keychain. Use your wallet password and check Keychain Access."
+            "Plover couldn’t access this Mac’s Keychain. Check Keychain Access and try again."
         }
     }
 
+    private static let insertion = NSLock()
     private let account: String
+
+    static func generatePassword() -> String {
+        SymmetricKey(size: .bits256).withUnsafeBytes {
+            var bytes = Data($0)
+            defer { bytes.resetBytes(in: bytes.indices) }
+            return bytes.base64EncodedString()
+        }
+    }
 
     init(vault: Vault, chain: Chain, name: String) {
         // Avoid putting human-readable wallet names into Keychain metadata.
@@ -23,38 +33,52 @@ struct WalletKeychain: Sendable, Hashable {
         account = Data(SHA256.hash(data: Data(path.precomposedStringWithCanonicalMapping.utf8))).base64EncodedString()
     }
 
-    private var query: [String: Any] {
+    private func query(_ kind: Kind) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.moodysalem.Plover.unlock.v1",
+         kSecAttrService as String: kind == .saved ? "com.moodysalem.Plover.unlock.v1" : "com.moodysalem.Plover.generated.v1",
          kSecAttrAccount as String: account,
          kSecAttrSynchronizable as String: false,
          kSecUseDataProtectionKeychain as String: false]
     }
 
     // SecItem calls block. Run these nonisolated async methods off the UI actor.
-    func containsPassword() async -> Bool {
-        var request = query
+    private func status(_ kind: Kind) -> OSStatus {
+        var request = query(kind)
         request[kSecReturnAttributes as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
-        return SecItemCopyMatching(request as CFDictionary, nil) == errSecSuccess
+        return SecItemCopyMatching(request as CFDictionary, nil)
     }
 
-    func remember(_ verifiedPassword: String) async throws {
+    func kind() async -> Kind? {
+        switch status(.generated) {
+        case errSecSuccess: return .generated
+        case errSecItemNotFound: return status(.saved) == errSecSuccess ? .saved : nil
+        default: return nil
+        }
+    }
+
+    func remember(_ verifiedPassword: String, kind: Kind = .saved) async throws {
         try Task.checkCancellation()
         guard !verifiedPassword.isEmpty, !verifiedPassword.contains("\0") else { throw Failure.unavailable }
-        var bytes = Data(verifiedPassword.utf8)
-        defer { bytes.resetBytes(in: bytes.indices) }
-        var item = query
-        item[kSecAttrLabel as String] = "Plover wallet password"
-        item[kSecValueData as String] = bytes
-        // Never overwrite another entry. Remove a stale password explicitly.
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Failure.unavailable }
+        // A generated password must never shadow an existing saved one, or
+        // vice versa. SecItemAdd itself rejects duplicates of the same kind.
+        try Self.insertion.withLock {
+            guard status(kind == .saved ? .generated : .saved) == errSecItemNotFound else { throw Failure.unavailable }
+            try Task.checkCancellation()
+            var bytes = Data(verifiedPassword.utf8)
+            defer { bytes.resetBytes(in: bytes.indices) }
+            var item = query(kind)
+            item[kSecAttrLabel as String] = "Plover wallet password"
+            item[kSecValueData as String] = bytes
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Failure.unavailable }
+        }
     }
 
-    func password(after authenticating: () async throws -> Void) async throws -> String {
+    func password(kind: Kind = .saved, after authenticating: () async throws -> Void) async throws -> String {
+        try Task.checkCancellation()
         try await authenticating()
         try Task.checkCancellation()
-        var request = query
+        var request = query(kind)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -69,9 +93,9 @@ struct WalletKeychain: Sendable, Hashable {
         return value
     }
 
-    func forget() async throws {
+    func forget(kind: Kind = .saved) async throws {
         try Task.checkCancellation()
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query(kind) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unavailable }
     }
 }

@@ -46,6 +46,13 @@ import WalletKit
         guard wallet.chain == .stage, wallet.route == .automaticTor, wallet.idleMinutes == 0,
               wallet.syncWhenLocked, wallet.keepAwake else { throw EngineError.route }
         try await render(wallet, "welcome")
+        if CommandLine.arguments.contains("--preview") {
+            wallet.screen = .create
+            try await render(wallet, "create")
+            wallet.screen = .recover
+            try await render(wallet, "restore")
+            wallet.screen = .welcome
+        }
         wallet.chain = .stage
         wallet.route = .offline
         let password = "x"
@@ -101,10 +108,25 @@ import WalletKit
                 wallet.scanProgress.observe(scanned: wallet.height, head: 1_820_000, now: now - Double(3 - i) * 12)
             }
             try await render(wallet, "progress")
+            try await snapshot(PasswordEditor().environmentObject(wallet), "password", 440, 390)
+            let sample = Array(repeating: "example", count: 25).joined(separator: " ")
+            try await snapshot(SecretView(item: RevealedSecret(kind: .phrase, value: sample)), "phrase", 680, 440)
             wallet.route = .offline
             wallet.height = saved
             wallet.syncing = false
         }
+        // Renaming is synchronous for the user, while the only RPC writes
+        // run in order. Reopen the disposable wallet to test persistence.
+        wallet.rename("First", address: 1)
+        wallet.rename("Invoice", address: 1)
+        wallet.rename("Daily account")
+        guard wallet.addresses.first(where: { $0.id == 1 })?.label == "Invoice",
+              wallet.selectedAccount?.label == "Daily account", wallet.addresses.count == 11,
+              !wallet.busy else { throw EngineError.engine }
+        wallet.navigate(to: .settings)
+        guard wallet.page == .settings else { throw EngineError.engine }
+        await wallet.labelSave?.value
+        try await idle()
         wallet.handleIdle(seconds: 3600)
         guard wallet.screen == .wallet else { throw EngineError.engine }
         await wallet.quit()
@@ -115,6 +137,9 @@ import WalletKit
         wallet.open("Daily", password: password)
         try await idle()
         guard wallet.backgroundPrepared, let active = wallet.rpc else { throw EngineError.engine }
+        try require(wallet.addresses.first(where: { $0.id == 1 })?.label == "Invoice" &&
+                    wallet.selectedAccount?.label == "Daily account", "Label did not persist after reopening")
+        print("OK   Address and account edits appeared immediately, allowed navigation and survived reopening")
         let unlocked = wallet.sessionID
         wallet.handleIdle(seconds: 3600)
         for page in Page.allCases {
@@ -187,6 +212,11 @@ import WalletKit
             let until = clock.now + .seconds(20)
             while !node.received && clock.now < until { try await Task.sleep(for: .milliseconds(50)) }
             guard node.received, wallet.syncing else { throw EngineError.route }
+            wallet.rename("Queued", address: 2)
+            wallet.navigate(to: .settings)
+            try require(!wallet.busy && wallet.page == .settings &&
+                        wallet.addresses.contains { $0.id == 2 && $0.label == "Queued" },
+                        "A delayed node blocked a local label edit")
             wallet.lockForPrivacy()
             try await Task.sleep(for: .seconds(4))
             guard wallet.screen == .locked, wallet.hasSession, !wallet.canSpend, wallet.balance == nil,
@@ -278,6 +308,7 @@ import WalletKit
         let exported = try await restore("Exported", offset.backup)
         guard exported.address == offset.address else { throw WalletRPCError.badSeed }
         print("OK   One-character password, confirmation, 16-word Polyseed and offset backup recovery")
+        try await keychainWallet(wallet, seed: seed, idle: idle)
         let automatic = CommandLine.arguments.contains("--automatic-tor")
         let startLocked = CommandLine.arguments.contains("--start-locked")
         let macLock = CommandLine.arguments.contains("--mac-lock")
@@ -485,11 +516,71 @@ import WalletKit
         }
     }
 
+    // Only this process's disposable vault. Never use anyone's login or real seed.
+    @MainActor static func keychainWallet(_ wallet: WalletModel, seed: String,
+                                           idle: () async throws -> Void) async throws {
+        for name in ["Generated", "Recovered"] {
+            let item = WalletKeychain(vault: wallet.vault, chain: .stage, name: name)
+            guard await item.kind() == nil else { throw EngineError.duplicate }
+            do {
+                let creating = name == "Generated"
+                wallet.open(name, password: nil, enrollment: creating ? .new : .words(seed, "", nil))
+                try await idle()
+                guard wallet.screen == (creating ? .backup : .welcome) else { throw EngineError.engine }
+                await wallet.quit()
+                await wallet.checkSavedPassword()
+                try await wallet.forgetPassword()
+                guard wallet.credential == .generated, await item.kind() == .generated else { throw EngineError.files }
+                if creating { try await render(wallet, "keychain") }
+                let password = try await item.password(kind: .generated) { /* simulated Mac authorization */ }
+                wallet.open(name, password: password)
+                try await idle()
+                guard wallet.screen == .wallet, let client = wallet.rpc else { throw EngineError.engine }
+                if !creating { try require(try await client.seed() == seed, "Unexpected recovery phrase") }
+                if creating {
+                    if CommandLine.arguments.contains("--preview") {
+                        try await snapshot(PasswordEditor().environmentObject(wallet), "set-password", 440, 390)
+                    }
+                    let original = try await client.seed()
+                    do {
+                        try await wallet.changePassword(client, current: "wrong", new: "a")
+                        throw CheckFailure(errorDescription: "Wrong password accepted")
+                    } catch is WalletRPCError {}
+                    guard await item.kind() == .generated else { throw EngineError.files }
+                    try await wallet.changePassword(client, current: password, new: "a")
+                    guard await item.kind() == nil, wallet.credential == nil else { throw EngineError.files }
+                    await wallet.quit()
+                    wallet.open(name, password: "a")
+                    try await idle()
+                    guard let reopened = wallet.rpc else { throw EngineError.engine }
+                    try require(try await reopened.seed() == original, "Password change altered recovery")
+                    print("OK   Rejected a wrong password, switched to a custom password and verified the same wallet")
+                }
+                await wallet.quit()
+            } catch {
+                await wallet.quit()
+                try? await item.forget(kind: .generated)
+                throw error
+            }
+            try await item.forget(kind: .generated)
+        }
+        print("OK   Keychain-only creation, restore, forget protection and unlock with simulated authentication")
+    }
+
     @MainActor static func render(_ wallet: WalletModel, _ name: String) async throws {
         guard CommandLine.arguments.contains("--preview") else { return }
-        let content = RootView().environmentObject(wallet).frame(width: 1030, height: 710)
+        let root = RootView().environmentObject(wallet)
+        try await snapshot(root, name, 1030, 710)
+        if ["Receive", "Send", "Settings", "restore", "create"].contains(name) {
+            try await snapshot(root, name + "-small", 920, 660)
+        }
+        if name == "Settings" { try await snapshot(root, "settings-all", 920, 1270) }
+    }
+
+    @MainActor static func snapshot(_ view: some View, _ name: String, _ width: CGFloat, _ height: CGFloat) async throws {
+        let content = view.frame(width: width, height: height).background(Color.paper)
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         try await Task.sleep(for: .milliseconds(120))

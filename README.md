@@ -2,7 +2,7 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.7 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.8 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
@@ -16,16 +16,20 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 ## First use
 
 1. A new installation starts on **Stagenet**, which has no monetary value. Check the network shown at the top right before creating or restoring a wallet. The network menu offers **Offline**, **Tor**, or **Local node**.
-2. Create a wallet with a unique password. Plover accepts any nonempty password without a null character. Short passwords give little protection against guessing. Write down the 25 words in order, check the requested words, and keep the backup offline. Wallet names appear in local filenames.
-3. Choose **Sync over Tor** or your own local node, then unlock once. **Offline** shows saved balances. Plover remembers automatic Tor for that wallet after a successful login. Launching the app alone starts no connection. You can save the password in this Mac’s Keychain.
-4. Wait for sync before sharing a receiving address. Use a fresh subaddress per payer in **Receive**. Copying reserves an unlabelled address. Choose **Mark shared** after showing a QR code. **Manage addresses → All** includes primary and used addresses.
-5. In **Send**, check each recipient, amount and fee before **Confirm and send**. Open **Advanced** in the payment form for additional recipients, fees and source addresses. An interrupted payment may have reached the network. Check its status before retrying.
+2. Create or restore a wallet offline. By default, Plover saves a random wallet password in this Mac’s Keychain. Unlock with Mac authentication. You can choose your own password during setup. Wallet names appear in local filenames.
+3. **Keep an offline backup.** For a new wallet, write down the 25 words in order and verify the requested words. For a restored wallet, keep the original phrase and any seed offset or the original keys.
+4. Choose **Sync over Tor** or your local node and unlock. **Offline** shows saved balances. After sync, choose a different subaddress for each payer in **Receive**. Copying leaves labels unchanged. **All** includes primary and used addresses.
+5. In **Send**, check each recipient, amount and fee before **Confirm and send**. An interrupted payment may have reached the network. Check its status before retrying.
 
 ### One unlock
 
 Opening a full wallet enables viewing and signing together. You can open every page, including Settings, during a long scan. Sending still needs a successful sync. Imported watch-only wallets have no spend key.
 
-**Anyone at an unlocked spending wallet can approve payments.** Sending, signing offline and submitting a signed file require review and confirmation without another password or Mac authentication prompt. This also applies if you previously chose to authenticate every payment. Revealing a wallet secret or retrieving a password from Keychain still requires Mac authentication.
+**Anyone using an unlocked full wallet can approve payments.** Sending, signing offline and submitting a signed file require review and confirmation without another password prompt. This applies even if you previously chose to authenticate every payment.
+
+Use **Settings → Set password** to switch from Keychain to your own password after Mac authentication. Use **Change password** for an existing custom password. Previously saved passwords still work.
+
+If you lose the generated Keychain password, restore from your backup under a different wallet name. Local labels and notes may be lost.
 
 **Settings → Privacy → Lock after inactivity** defaults to **Never**. The wallet stays unlocked even when minimized. Choose a timer if you want it to lock automatically. A previously selected timer still applies.
 
@@ -46,10 +50,10 @@ Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, **⌘1** through **�
 | Area | Included |
 | --- | --- |
 | Recovery | 24- or 25-word Monero mnemonics, unencrypted 16-word Feather Polyseed, optional seed offset, primary address with private keys, and view-only wallets |
-| Accounts | Separate accounts, ten unassigned receiving subaddresses per account, local labels and transaction notes |
+| Accounts | Multiple accounts, receiving subaddresses, local labels and transaction notes |
 | Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, transaction review and confirmation |
 | Activity | Search, direction filters, confirmations, transaction IDs, local transaction notes, local CSV export and blockchain rescan |
-| Advanced | Expand the sidebar section for **Outputs**, **Offline signing** and **Proofs**, including message signing and verification |
+| Tools | Output management, offline signing, proofs and message verification |
 | Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Locked background sync, locking with macOS and optional inactivity timers |
 
 Plover no longer includes Contacts. Existing address book entries stay in the wallet files.
@@ -104,7 +108,7 @@ scripts/check-keychain.sh
 codesign --verify --deep --strict --verbose=2 dist/Plover.app
 ```
 
-The standard checks use isolated wallets and loopback sockets. A local test node holds a request open across an unlock, a cancellation and another lock, then releases it so the same session can resume. The optional Keychain check adds and removes a single disposable item and simulates the authentication decision. It does not exercise a physical Touch ID sensor. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
+The standard checks use isolated wallets and loopback sockets. A local test node holds a request open across an unlock, a cancellation and another lock, then releases it so the same session can resume. The Keychain check uses disposable credentials and simulates authentication. It does not exercise a physical Touch ID sensor. The interface check needs an existing app bundle. To add an isolated mining and spending test, run the following commands.
 
 ```sh
 scripts/prepare-monero.sh --test-daemon

@@ -28,14 +28,16 @@ public enum XMR {
 public struct WalletAccount: Decodable, Identifiable, Hashable, Sendable {
     public var id: UInt32 { accountIndex }
     public let accountIndex: UInt32
-    public let label, baseAddress: String
+    public var label: String
+    public let baseAddress: String
     public let balance, unlockedBalance: UInt64
 }
 
 public struct WalletAddress: Decodable, Identifiable, Hashable, Sendable {
     public var id: UInt32 { addressIndex }
     public let addressIndex: UInt32
-    public let label, address: String
+    public var label: String
+    public let address: String
     public let used: Bool
 }
 

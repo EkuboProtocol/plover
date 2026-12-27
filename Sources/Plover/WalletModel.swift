@@ -7,7 +7,7 @@ enum Screen { case welcome, create, recover, backup, wallet, locked }
 // Only fixed messages can appear while the wallet is locked.
 enum LockedFailure: String {
     case keychain = "Couldn’t save the password to Keychain. Keep the wallet password for your next unlock."
-    case authentication = "Mac authentication didn’t complete. Try again or enter your wallet password."
+    case authentication = "Mac authentication didn’t complete. Try again."
     case scanner = "The node is taking too long. Scanning continues. Try unlocking again in a moment."
     case password = "The wallet password wasn’t accepted. Try again."
 }
@@ -74,7 +74,7 @@ enum Enrollment {
     @Published var watchOnly = false
     @Published var sessionID = UUID()
     @Published var networkSheet = false
-    @Published private(set) var savedPassword = false
+    @Published private(set) var credential: WalletKeychain.Kind?
     @Published private(set) var resuming = false
     @Published private(set) var canCancelResume = false
     private var automaticScanActive = false
@@ -100,6 +100,8 @@ enum Enrollment {
     @AppStorage("idleMinutes") var idleMinutes = 0
     @AppStorage("concealOnOpen") var concealOnOpen = false
     private(set) var rpc: WalletRPC?
+    private(set) var labelSave: Task<Void, Never>?
+    private var editedLabels = [String: (current: String, applied: String)]()
     private var lockedRPC: WalletRPC?
     private var backend: Backend?
     private var work: Task<Void, Never>?
@@ -144,21 +146,44 @@ enum Enrollment {
     var keychain: WalletKeychain { WalletKeychain(vault: vault, chain: chain, name: name) }
 
     func checkSavedPassword() async {
-        savedPassword = false
+        credential = nil
         guard !name.isEmpty else { return }
         let item = keychain
-        let saved = await item.containsPassword()
-        if !Task.isCancelled, item == keychain { savedPassword = saved }
+        let saved = await item.kind()
+        if !Task.isCancelled, item == keychain { credential = saved }
     }
 
     func forgetPassword() async throws {
+        // Never remove the only copy of a generated password here.
+        guard credential == .saved else { return }
         let item = keychain
         try await item.forget()
-        if item == keychain { savedPassword = false }
+        if item == keychain { credential = nil }
+    }
+
+    func changePassword(_ rpc: WalletRPC, current: String, new: String) async throws {
+        let item = keychain
+        let previous = credential
+        try Task.checkCancellation()
+        guard self.rpc === rpc, screen == .wallet else { throw CancellationError() }
+        try await rpc.changePassword(old: current, new: new)
+        // Monero rewrites the keys on success. The old credential is now stale.
+        if let previous {
+            do { try await Task { try await item.forget(kind: previous) }.value }
+            catch {
+                if self.rpc === rpc { failure = "Password changed. Remove the old entry in Keychain Access." }
+            }
+            if self.rpc === rpc { credential = nil }
+        }
+        try Task.checkCancellation()
+        do { try await rpc.store() }
+        catch {
+            if self.rpc === rpc { failure = "Password changed. The wallet cache couldn’t be saved." }
+        }
     }
 
     func unlockFromKeychain(startLocked: Bool = false) {
-        guard savedPassword, !busy, !hasSession, screen == .welcome else { return }
+        guard let credential, !busy, !hasSession, screen == .welcome else { return }
         let item = keychain
         let session = sessionID
         let connection = route
@@ -166,8 +191,8 @@ enum Enrollment {
         progress = "Unlocking…"
         work = Task {
             do {
-                let password = try await item.password {
-                    try await self.authenticate("Unlock your Plover wallet with the saved password")
+                let password = try await item.password(kind: credential) {
+                    try await self.authenticate("Unlock your Plover wallet")
                 }
                 try Task.checkCancellation()
                 guard session == sessionID else { return }
@@ -242,6 +267,7 @@ enum Enrollment {
             }
             do {
                 let choice = try await backend.selectReplacement()
+                await labelSave?.value
                 try Task.checkCancellation()
                 guard self.rpc === rpc, screen == .wallet else { return }
                 ticker?.cancel()
@@ -277,9 +303,11 @@ enum Enrollment {
         }
     }
 
-    func open(_ wallet: String, password: String, enrollment: Enrollment? = nil,
+    func open(_ wallet: String, password supplied: String?, enrollment: Enrollment? = nil,
               remember: Bool = false, startLocked: Bool = false) {
         guard !busy, !hasSession else { return }
+        guard enrollment != nil || supplied != nil else { return }
+        let password = supplied ?? WalletKeychain.generatePassword()
         if startLocked && (enrollment != nil || route == .offline || !syncWhenLocked) {
             failure = "Choose an online connection and enable Keep syncing while locked first."
             return
@@ -337,7 +365,20 @@ enum Enrollment {
                     try await client.closeWallet()
                     await engine.stop()
                     try Task.checkCancellation()
-                    try vault.adopt(wallet, chain: chain, from: scope)
+                    // Publish the encrypted files only after the local credential exists.
+                    // Use the destination identity, never the staging directory.
+                    let item = WalletKeychain(vault: vault, chain: chain, name: wallet)
+                    if supplied == nil { try await item.remember(password, kind: .generated) }
+                    do {
+                        try Task.checkCancellation()
+                        try vault.adopt(wallet, chain: chain, from: scope)
+                    } catch {
+                        if supplied == nil {
+                            // The enrolment task may already be cancelled.
+                            await Task { try? await item.forget(kind: .generated) }.value
+                        }
+                        throw error
+                    }
                     name = wallet
                     rpc = nil
                     if let words {
@@ -395,7 +436,7 @@ enum Enrollment {
                         do {
                             try await keychain.remember(password)
                             try Task.checkCancellation()
-                            savedPassword = true
+                            credential = .saved
                         } catch {
                             try Task.checkCancellation()
                             if startLocked || screen == .locked {
@@ -433,7 +474,12 @@ enum Enrollment {
                 rpc = nil
                 busy = false
                 progress = ""
-                if !(error is CancellationError) { failure = errorText(error) }
+                if case WalletRPCError.server(-22) = error, credential == .generated {
+                    // A user-set password may have been written just before a
+                    // crash or a failure to remove the old Keychain item.
+                    credential = nil
+                    failure = "The Keychain password no longer opens this wallet. Enter your wallet password or restore from backup."
+                } else if !(error is CancellationError) { failure = errorText(error) }
             }
         }
     }
@@ -466,6 +512,9 @@ enum Enrollment {
 
     private func clearSessionUI() {
         sessionID = UUID()
+        labelSave?.cancel()
+        labelSave = nil
+        editedLabels.removeAll()
         changingNode = false
         resuming = false
         canCancelResume = false
@@ -501,6 +550,9 @@ enum Enrollment {
         stopPowerMonitor()
         openingOnline = false
         securing = false
+        // A cancelled enrollment must finish rolling back a newly created
+        // Keychain item before the app quits or the name can be used again.
+        let enrollment = (screen == .create || screen == .recover) ? work : nil
         let engine = backend
         backend = nil
         connectedOnion = nil
@@ -516,7 +568,7 @@ enum Enrollment {
         clearSessionUI()
         height = 0
         scanProgress = ScanProgress()
-        savedPassword = false
+        credential = nil
         backgroundPrepared = false
         watchOnly = false
         screen = .welcome
@@ -525,6 +577,7 @@ enum Enrollment {
         busy = true
         shutdown = Task {
             await engine.stop()
+            await enrollment?.value
             busy = false
             shutdown = nil
         }
@@ -701,10 +754,10 @@ enum Enrollment {
     }
 
     func resumeFromKeychain() {
-        guard savedPassword else { return }
+        guard let credential else { return }
         let item = keychain
         resume {
-            try await item.password {
+            try await item.password(kind: credential) {
                 try await self.authenticate("Unlock your Plover wallet")
             }
         }
@@ -820,7 +873,7 @@ enum Enrollment {
         let id = index ?? account
         let summary = try await client.accounts()
         let total = try await client.balance(account: id)
-        let list = try await client.receivingAddresses(account: id)
+        var list = try await client.receivingAddresses(account: id)
         var history = try await client.transfers(account: id, includePool: pool)
         let current = try await client.height()
         try Task.checkCancellation()
@@ -834,11 +887,24 @@ enum Enrollment {
             let confirmed = Set(history.map(\.txid))
             history += transfers.filter { $0.type == "pool" && !confirmed.contains($0.txid) }
         }
+        // A new address may have been created while the scan read history.
+        if account == id && list.count < addresses.count {
+            let received = Set(list.map(\.id))
+            list += addresses.filter { !received.contains($0.id) }
+        }
         if account != id { outputs = []; page = .overview }
         account = id
         accounts = summary
         balance = total
         addresses = list
+        // Remove acknowledged edits once both local lists reflect them.
+        for (key, edit) in editedLabels {
+            if edit.current == edit.applied,
+               addresses.contains(where: { $0.address == key && $0.label == edit.current }),
+               !accounts.contains(where: { $0.baseAddress == key && $0.label != edit.current }) {
+                editedLabels[key] = nil
+            } else { displayLabel(edit.current, for: key) }
+        }
         transfers = history
         height = current
         if route != .offline { scanProgress.observe(scanned: current, head: client.reportedNodeHeight ?? initialNodeHeight) }
@@ -986,4 +1052,46 @@ enum Enrollment {
     }
 
     func amount(_ value: UInt64) -> String { hidden ? "••••••" : XMR.format(value) }
+}
+
+extension WalletModel {
+    // Monero shares the account name with address zero. Match by address so
+    // the same subaddress index in a different account is never touched.
+    private func displayLabel(_ label: String, for key: String) {
+        if let i = accounts.firstIndex(where: { $0.baseAddress == key }), accounts[i].label != label {
+            accounts[i].label = label
+        }
+        if let i = addresses.firstIndex(where: { $0.address == key }), addresses[i].label != label {
+            addresses[i].label = label
+        }
+    }
+
+    func rename(_ label: String, address index: UInt32 = 0) {
+        guard screen == .wallet, !busy, let rpc,
+              let row = addresses.first(where: { $0.id == index }) else { return }
+        guard label != row.label else { return }
+        let key = row.address, owner = account, session = sessionID
+        editedLabels[key] = (label, editedLabels[key]?.applied ?? row.label)
+        displayLabel(label, for: key)
+
+        // Keep edits ordered without making navigation wait on wallet2.
+        let previous = labelSave
+        labelSave = Task {
+            await previous?.value
+            guard sessionID == session, self.rpc === rpc, editedLabels[key]?.current == label else { return }
+            do {
+                if index == 0 { try await rpc.labelAccount(account: owner, label: label) }
+                else { try await rpc.labelAddress(account: owner, index: index, label: label) }
+                guard sessionID == session, self.rpc === rpc else { return }
+                editedLabels[key]?.applied = label
+                try await rpc.store()
+            } catch {
+                guard sessionID == session, self.rpc === rpc, let edit = editedLabels[key],
+                      edit.current == label else { return }
+                editedLabels[key]?.current = edit.applied
+                displayLabel(edit.applied, for: key)
+                failure = "Couldn’t save the label. Check it after reopening your wallet."
+            }
+        }
+    }
 }
