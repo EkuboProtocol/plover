@@ -112,16 +112,19 @@ private final class Request: @unchecked Sendable {
     }
 }
 
-// Drafts cannot cross a wallet change or a lock/unlock boundary.
+// Drafts cannot cross a wallet change, node change or lock/unlock boundary.
 private final class WalletGeneration: @unchecked Sendable {
-    private enum Phase { case unlocked, locking, locked, viewing, unlocking }
+    private enum Phase { case unlocked, locking, locked, unlocking, switchingNode }
     private let lock = NSLock()
     private var token = UUID()
     private var phase = Phase.unlocked
     private var watchWallet: String?
+    private var replacement: String?
     private var access = Cancellation()
 
     var id: UUID { lock.withLock { token } }
+    var unlockedID: UUID? { lock.withLock { phase == .unlocked ? token : nil } }
+    var selectedReplacement: String? { lock.withLock { replacement } }
     func rotate() { lock.withLock { token = UUID() } }
 
     // Called under lock. Revoke even in-flight and queued requests.
@@ -131,37 +134,43 @@ private final class WalletGeneration: @unchecked Sendable {
         token = UUID()
     }
 
-    func beginTransition(locking: Bool, watchWallet: String?) throws -> Bool {
+    func beginTransition(locking: Bool, watchWallet: String?) throws {
         try lock.withLock {
             guard (locking && phase == .unlocked) ||
-                    (!locking && (phase == .locked || phase == .viewing) && self.watchWallet == watchWallet) else {
+                    (!locking && phase == .locked && self.watchWallet == watchWallet) else {
                 throw WalletRPCError.backgroundLocked
             }
             self.watchWallet = watchWallet
-            let wasViewing = phase == .viewing
             revokeAccess()
             phase = locking ? .locking : .unlocking
-            return wasViewing
         }
     }
 
-    func finishTransition(locked: Bool, allowViewing: Bool) {
+    func finishTransition(locked: Bool) {
         lock.withLock {
             if !locked { watchWallet = nil }
-            phase = locked ? (allowViewing ? .viewing : .locked) : .unlocked
+            phase = locked ? .locked : .unlocked
         }
     }
 
-    func hideBackgroundView() throws {
+    func beginNodeSwitch(_ node: String, expected: UUID) throws {
         try lock.withLock {
-            guard phase == .viewing else { throw WalletRPCError.backgroundLocked }
+            guard phase == .unlocked, token == expected else { throw WalletRPCError.backgroundLocked }
             revokeAccess()
-            phase = .locked
+            replacement = node
+            phase = .switchingNode
         }
     }
 
     func authorize(_ method: String, params: [String: Any]) throws -> Cancellation {
         try lock.withLock {
+            if method == "set_daemon" {
+                guard phase == .switchingNode || (phase == .unlocking && watchWallet != nil),
+                      let replacement, params["address"] as? String == "http://" + replacement,
+                      params["trusted"] as? Bool == false, params["ssl_support"] as? String == "disabled",
+                      params.count == 3 else { throw WalletRPCError.backgroundLocked }
+                return access
+            }
             switch phase {
             case .unlocked:
                 guard method != "start_background_sync", method != "stop_background_sync" else {
@@ -169,12 +178,11 @@ private final class WalletGeneration: @unchecked Sendable {
                 }
             case .locking:
                 guard method == "start_background_sync" else { throw WalletRPCError.backgroundLocked }
-            case .locked, .viewing:
-                // Reading the pool would request an extra update from the node.
-                let snapshot = phase == .viewing && (method == "get_accounts" || method == "get_balance" ||
-                    (method == "get_transfers" && (params["pool"] as? Bool) == false))
+            case .locked:
                 let scanner = ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"]
-                guard snapshot || scanner.contains(method) else { throw WalletRPCError.backgroundLocked }
+                guard scanner.contains(method) else { throw WalletRPCError.backgroundLocked }
+            case .switchingNode:
+                throw WalletRPCError.backgroundLocked
             case .unlocking:
                 if let watchWallet {
                     guard method == "open_wallet", params["filename"] as? String == watchWallet else {
@@ -212,6 +220,7 @@ public final class WalletRPC: Sendable {
     let signingAllowed: Bool
     private let generation = WalletGeneration()
     var sessionID: UUID { generation.id }
+    var unlockedGeneration: UUID? { session.cancelled ? nil : generation.unlockedID }
 
     public init(port: UInt16, username: String, password: String, tls: WalletTLS, signingAllowed: Bool = false) {
         self.port = port
@@ -249,24 +258,45 @@ public final class WalletRPC: Sendable {
 
     public func invalidate() { session.cancel() }
 
-    /// Hide wallet data immediately without interrupting wallet2's automatic scan.
-    /// Restoring dashboard access requires a successful unlock.
-    public func hideBackgroundView() throws {
-        try generation.hideBackgroundView()
+    // A queued pause must never run in a later (e.g. locked) generation.
+    func pauseForSwitch(generation: UUID) async throws {
+        let _: Empty = try await call("auto_refresh", ["enable": false, "period": 0],
+                                      timeout: 360, expected: generation)
+        let _: Empty = try await call("store", expected: generation)
     }
 
-    func transitionBackground(locking: Bool, allowViewing: Bool = false, watchWallet: String? = nil,
+    func replaceTorNode(_ node: String, generation expected: UUID) async throws {
+        guard Route.validOnion(node) else { throw EngineError.route }
+        try generation.beginNodeSwitch(node, expected: expected)
+        try await applySelectedNode()
+        generation.finishTransition(locked: false)
+    }
+
+    // Monero 0.18.5.5 keeps the launch-time --proxy across set_daemon
+    // calls and rejects a separate per-daemon proxy when one is configured.
+    // The engine sandbox still permits only that Tor SOCKS listener.
+    func applySelectedNode() async throws {
+        guard let node = generation.selectedReplacement else { return }
+        try await perform("set_daemon", ["address": "http://" + node, "trusted": false, "ssl_support": "disabled"])
+        heights.withLock { state in
+            state.value = nil
+            state.activity = nil
+            state.awaiting = false
+            state.partial = Data()
+        }
+    }
+
+    func transitionBackground(locking: Bool, watchWallet: String? = nil,
                               operation: () async throws -> Void) async throws {
-        var wasViewing = false
         do {
-            wasViewing = try generation.beginTransition(locking: locking, watchWallet: watchWallet)
+            try generation.beginTransition(locking: locking, watchWallet: watchWallet)
             try await operation()
             try Task.checkCancellation()
             guard !session.cancelled else { throw CancellationError() }
-            generation.finishTransition(locked: locking, allowViewing: allowViewing)
+            generation.finishTransition(locked: locking)
         } catch WalletRPCError.server(-22) where !locking {
             // wallet2 verifies the password before recovering spend authority.
-            generation.finishTransition(locked: true, allowViewing: wasViewing)
+            generation.finishTransition(locked: true)
             throw WalletRPCError.server(-22)
         } catch {
             // Any other failure leaves the engine's state uncertain. The owner

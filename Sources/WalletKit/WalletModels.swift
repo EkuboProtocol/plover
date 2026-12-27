@@ -43,12 +43,6 @@ public struct WalletBalance: Decodable, Hashable, Sendable {
     public let balance, unlockedBalance, blocksToUnlock, timeToUnlock: UInt64
 }
 
-public struct WalletContact: Decodable, Identifiable, Hashable, Sendable {
-    public var id: UInt64 { index }
-    public let index: UInt64
-    public let address, description: String
-}
-
 public struct WalletDestination: Decodable, Hashable, Sendable {
     public let address: String
     public let amount: UInt64

@@ -229,32 +229,7 @@ extension WalletRPC {
         guard try await validateAddress(address) else { throw WalletRPCError.invalidAddress }
     }
 
-    // MARK: - Contacts and payment requests
-
-    public func addressBook() async throws -> [WalletContact] {
-        struct Result: Decodable { let entries: [WalletContact]? }
-        let result: Result = try await call("get_address_book")
-        return result.entries ?? []
-    }
-
-    @discardableResult
-    public func addContact(address: String, description: String) async throws -> UInt64 {
-        try await requireAddress(address)
-        struct Result: Decodable { let index: UInt64 }
-        let result: Result = try await call("add_address_book", ["address": address, "description": description])
-        return result.index
-    }
-
-    public func editContact(id: UInt64, address: String, description: String) async throws {
-        try await requireAddress(address)
-        try await perform("edit_address_book", [
-            "index": id, "address": address, "description": description, "set_address": true, "set_description": true
-        ])
-    }
-
-    public func deleteContact(id: UInt64) async throws {
-        try await perform("delete_address_book", ["index": id])
-    }
+    // MARK: - Payment requests
 
     public func makeURI(address: String, amount: UInt64 = 0, description: String = "") async throws -> String {
         try await requireAddress(address)

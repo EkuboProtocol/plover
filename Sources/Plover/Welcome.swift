@@ -3,9 +3,6 @@ import WalletKit
 
 struct Welcome: View {
     @EnvironmentObject var wallet: WalletModel
-    @ViewState private var password = ""
-    @FocusState private var focus: Bool
-    @ViewState private var remember = false
     @ViewState private var startLocked = false
     private var scanOnly: Bool { startLocked && wallet.syncWhenLocked && wallet.route != .offline }
 
@@ -36,11 +33,10 @@ struct Welcome: View {
                     VStack(alignment: .leading, spacing: 11) {
                         Text(wallet.names.isEmpty ? "Welcome to Plover" : scanOnly ? "Sync while locked" : "Unlock wallet")
                             .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
-                        Text(wallet.names.isEmpty
-                            ? "Create a wallet or recover one you already have. Both steps happen offline."
-                            : connectionText)
-                            .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if wallet.names.isEmpty {
+                            Text("Create or restore a wallet offline.")
+                                .font(.system(size: 15)).foregroundStyle(.secondary)
+                        }
                     }
                     if wallet.names.isEmpty {
                         VStack(spacing: 12) {
@@ -65,27 +61,10 @@ struct Welcome: View {
                                 Toggle("Start sync locked", isOn: $startLocked)
                                     .help("Start a long scan without showing the wallet. Unlock later to see payments.")
                             }
-                            if wallet.savedPassword {
-                                Button {
-                                    password = ""
-                                    wallet.unlockFromKeychain(startLocked: scanOnly)
-                                } label: {
-                                    Label(scanOnly ? "Start sync with Keychain" : "Unlock with Keychain", systemImage: "key.fill")
-                                }
-                                    .buttonStyle(ActionStyle(wide: true))
-                            }
-                            SecureField("Wallet password", text: $password).entry().focused($focus)
-                                .onSubmit(unlock).onAppear { focus = true }
-                                .onChange(of: wallet.keychain) { _, _ in password = ""; remember = false; startLocked = false }
+                            UnlockForm(scanOnly: scanOnly)
+                                .id(wallet.keychain)
+                                .onChange(of: wallet.keychain) { _, _ in startLocked = false }
                                 .onChange(of: wallet.route) { _, route in if route == .offline { startLocked = false } }
-                            if !wallet.savedPassword {
-                                Toggle("Save password in this Mac’s Keychain", isOn: $remember)
-                                    .help("Optional. Plover requests Mac authentication for each Keychain unlock. Keep your offline backup.")
-                            }
-                            Button(action: unlock) {
-                                Label(scanOnly ? "Start sync" : wallet.savedPassword ? "Unlock with password" : "Unlock",
-                                      systemImage: scanOnly ? "lock.shield" : "lock.open")
-                            }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true)).disabled(password.isEmpty)
                         }.disabled(wallet.busy)
                         if !wallet.progress.isEmpty {
                             HStack(spacing: 10) {
@@ -136,22 +115,6 @@ struct Welcome: View {
         .help(Text(wallet.name))
     }
 
-    private var connectionText: String {
-        if scanOnly { return "Scan for payments in view-only mode. Unlock later to see your wallet." }
-        switch wallet.route {
-        case .offline: return "View saved balances without connecting to a node."
-        case .automaticTor: return "Plover picks a node over Tor when you unlock and remembers automatic Tor for this wallet."
-        case .tor: return "Plover will sync only through your chosen Tor node."
-        case .local: return "Connect only to the Monero node on this Mac."
-        }
-    }
-
-    private func unlock() {
-        guard !password.isEmpty, !wallet.busy else { return }
-        wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword, startLocked: scanOnly)
-        password = ""
-    }
-
     private func startButton(_ title: String, _ symbol: String, _ screen: Screen, _ primary: Bool) -> some View {
         Button { wallet.screen = screen } label: {
             HStack(spacing: 14) {
@@ -169,78 +132,10 @@ struct Welcome: View {
     }
 }
 
-/// An action on the read-only dashboard can regain access without going
-/// through the wallet picker or setting up another Tor connection.
-struct AccessPrompt: View {
-    @EnvironmentObject var wallet: WalletModel
-    @ViewState private var password = ""
-    @FocusState private var focused: Bool
-    private var title: String {
-        switch wallet.accessPage {
-        case .send: return "Unlock to send"
-        case .receive: return "Unlock to manage addresses"
-        case .settings: return "Unlock wallet controls"
-        case .overview, .none: return "Unlock wallet"
-        case let page?: return "Unlock to open \(page.rawValue)"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.title2.bold())
-            Text(wallet.accessPage == .settings
-                ? "This restores full wallet access. You can keep using connection and privacy settings without unlocking."
-                : "Plover is scanning with your view key. Unlock to check for spends and update your available balance.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if wallet.savedPassword {
-                Button {
-                    password = ""
-                    wallet.resumeFromKeychain()
-                } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
-                    .buttonStyle(ActionStyle(wide: true)).disabled(wallet.busy)
-            }
-            SecureField("Wallet password", text: $password)
-                .entry().focused($focused).disabled(wallet.busy)
-                .onSubmit(unlock).onAppear { focused = !wallet.savedPassword }
-                .onChange(of: wallet.busy) { _, busy in if !busy { focused = true } }
-            if wallet.busy {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(wallet.progress).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-            } else if wallet.failure != nil {
-                Text(wallet.alertMessage).font(.callout).foregroundStyle(.orange)
-            }
-            HStack {
-                Spacer()
-                Button(wallet.canCancelResume ? "Cancel unlock" : "Cancel") {
-                    password = ""
-                    if wallet.canCancelResume { wallet.cancelResume() }
-                    else { wallet.failure = nil; wallet.accessPage = nil }
-                }.keyboardShortcut(.cancelAction).disabled(wallet.busy && !wallet.canCancelResume)
-                Button(wallet.savedPassword ? "Unlock with password" : "Unlock", action: unlock)
-                    .keyboardShortcut(.defaultAction).disabled(wallet.busy || password.isEmpty)
-            }
-        }
-        .padding(26).frame(width: 430)
-        .interactiveDismissDisabled(wallet.busy)
-        .onDisappear { password = "" }
-    }
-
-    private func unlock() {
-        guard !password.isEmpty, !wallet.busy, wallet.screen == .viewing else { return }
-        wallet.resume(password: password)
-        password = ""
-    }
-}
-
 /// Only the view-only scanner remains active. Do not include wallet identifiers,
 /// account details, absolute scan heights or the configured node on this screen.
 struct LockedWallet: View {
     @EnvironmentObject var wallet: WalletModel
-    @ViewState private var password = ""
-    @FocusState private var focus: Bool
-
     var body: some View {
         HStack(spacing: 0) {
             Shore(compact: true).frame(width: 330).clipped()
@@ -251,8 +146,8 @@ struct LockedWallet: View {
                     Text(wallet.hidingDuringTransition ? "Wallet hidden" : "Wallet locked")
                         .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
                     Text(wallet.hidingDuringTransition
-                        ? "Wallet details stay hidden until the wallet finishes switching modes."
-                        : "You can leave your Mac locked while Plover checks for payments. Unlock to see your wallet.")
+                        ? "Your wallet details are hidden."
+                        : "Sync continues while your Mac is locked.")
                         .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -276,39 +171,66 @@ struct LockedWallet: View {
                         }.frame(minHeight: 20)
                     }
                 }.card(16)
-                VStack(spacing: 12) {
-                    if wallet.savedPassword {
-                        Button {
-                            password = ""
-                            wallet.resumeFromKeychain()
-                        } label: { Label("Unlock with Keychain", systemImage: "key.fill") }
-                            .buttonStyle(ActionStyle(wide: true))
-                    }
-                    SecureField("Wallet password", text: $password)
-                        .entry().focused($focus).onSubmit(unlock)
-                        .onAppear { focus = !wallet.busy }
-                        .onChange(of: wallet.busy) { _, busy in focus = !busy }
-                    Button(action: unlock) {
-                        Label(wallet.savedPassword ? "Unlock with password" : "Unlock", systemImage: "lock.open")
-                    }.buttonStyle(ActionStyle(prominent: !wallet.savedPassword, wide: true))
-                        .disabled(password.isEmpty)
-                }.disabled(wallet.busy)
+                UnlockForm().disabled(wallet.busy)
                 Spacer(minLength: 0)
                 Button("Stop sync and close wallet") {
-                    password = ""
                     wallet.lock()
                 }.buttonStyle(.link).help("Stop sync and close wallet (⇧⌘L)")
             }
             .frame(maxWidth: 430).padding(.horizontal, 42).padding(.vertical, 42)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// The same single action opens a wallet from disk or resumes its scanner.
+private struct UnlockForm: View {
+    @EnvironmentObject private var wallet: WalletModel
+    @ViewState private var password = ""
+    @ViewState private var remember = false
+    @ViewState private var usePassword = false
+    @FocusState private var focus: Bool
+    var scanOnly = false
+
+    private var keychain: Bool { wallet.savedPassword && !usePassword }
+    private var locked: Bool { wallet.screen == .locked }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !keychain {
+                SecureField("Wallet password", text: $password).entry().focused($focus)
+                    .onSubmit(unlock).onAppear { focus = !wallet.busy }
+                    .onChange(of: wallet.busy) { _, busy in focus = !busy }
+                if !wallet.savedPassword && !locked {
+                    Toggle("Save password in this Mac’s Keychain", isOn: $remember)
+                        .help("Requires Mac authentication to unlock. Keep your offline backup.")
+                }
+            }
+            Button(action: unlock) {
+                Label(scanOnly ? "Start sync" : keychain ? "Unlock with Keychain" : "Unlock",
+                      systemImage: keychain ? "key.fill" : scanOnly ? "lock.shield" : "lock.open")
+            }.buttonStyle(ActionStyle(wide: true)).disabled(!keychain && password.isEmpty)
+            if wallet.savedPassword {
+                Button(keychain ? "Use password" : "Use Keychain") {
+                    password = ""
+                    usePassword.toggle()
+                }.buttonStyle(.link)
+            }
+        }
+        .onChange(of: keychain) { _, _ in password = ""; remember = false }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.clearUnlockEntry)) { _ in password = "" }
         .onDisappear { password = "" }
     }
 
     private func unlock() {
-        guard wallet.screen == .locked, !wallet.busy, !password.isEmpty else { return }
-        wallet.resume(password: password)
+        guard !wallet.busy, wallet.screen == .welcome || locked else { return }
+        if keychain {
+            if locked { wallet.resumeFromKeychain() }
+            else { wallet.unlockFromKeychain(startLocked: scanOnly) }
+        } else if !password.isEmpty {
+            if locked { wallet.resume(password: password) }
+            else { wallet.open(wallet.name, password: password, remember: remember && !wallet.savedPassword, startLocked: scanOnly) }
+        }
         password = ""
     }
 }
@@ -353,14 +275,8 @@ struct NetworkSettings: View {
                     Text("Manual").tag(false)
                 }.pickerStyle(.segmented)
                 if automatic {
-                    if switchingNode, let node = wallet.connectedOnion {
-                        LabeledContent("Current node", value: node.abbreviated).font(.callout)
-                        Text("This closes your wallet. Unlock again to try a different Tor node. Your last saved scan is kept.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Plover checks up to three nodes over Tor, one at a time. Only the selected node receives your scan requests.")
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(switchingNode ? "Stay connected over Tor and switch to a different node." : "Choose a fast node over Tor.")
+                        .foregroundStyle(.secondary)
                 } else {
                     Field("Onion node") {
                         HStack {
@@ -372,15 +288,15 @@ struct NetworkSettings: View {
                             }.fixedSize()
                         }
                     }
-                    Text("Only this node will be used. No automatic checks or fallback.").foregroundStyle(.secondary)
+                    Text("Only this node will be used.").foregroundStyle(.secondary)
                 }
-                Text("A node can see timing and block ranges. Plover never switches nodes during a scan.")
+                Text("Nodes can see when you connect and which blocks you request.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if method == 1 {
                 Field("Port on 127.0.0.1") { TextField("Port", text: $port).entry() }
-                Text("Run your own monerod on this Mac. Plover treats it as untrusted. Your node manages its own peer connections.").foregroundStyle(.secondary)
+                Text("Use a Monero node running on this Mac. It manages its own network connections.").foregroundStyle(.secondary)
             } else {
-                Text("The wallet engine cannot make outbound connections. Balances may be stale. You can still use local tools.").foregroundStyle(.secondary)
+                Text("No network access. Balances may be out of date.").foregroundStyle(.secondary)
             }
             if chain == .stage {
                 Text("Stagenet coins have no monetary value.").foregroundStyle(.secondary)
@@ -390,7 +306,7 @@ struct NetworkSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(switchingNode ? "Try another node" : active ? "Lock and apply" : "Apply") {
+                Button(switchingNode ? "Switch node" : active ? "Close and apply" : "Apply") {
                     guard wallet.screen != .locked else { return }
                     let tor: Route = automatic ? .automaticTor : .tor(endpoint)
                     let next: Route = method == 0 ? tor : (method == 1 ? .local(UInt16(port) ?? 0) : .offline)

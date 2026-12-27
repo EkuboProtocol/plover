@@ -21,13 +21,11 @@ extension WalletRPC {
 
     /// Success means wallet2 has forgotten the spend key. On failure, stop
     /// the backend, even if the request may still be finishing inside wallet2.
-    /// Viewing permits provisional account balances and cached activity only.
-    public func startBackgroundSync(allowViewing: Bool = false, refreshing: Bool = false,
-                                    watchWallet: String? = nil) async throws {
+    public func startBackgroundSync(refreshing: Bool = false, watchWallet: String? = nil) async throws {
         if let watchWallet {
-            guard !allowViewing, Vault.validName(watchWallet) else { throw WalletRPCError.backgroundLocked }
+            guard Vault.validName(watchWallet) else { throw WalletRPCError.backgroundLocked }
         }
-        try await transitionBackground(locking: true, allowViewing: allowViewing, watchWallet: watchWallet) {
+        try await transitionBackground(locking: true, watchWallet: watchWallet) {
             // The app has revoked all previous requests. An in-flight
             // foreground download can still hold wallet2's single RPC thread.
             // Bound the handoff, including time spent waiting in our queue.
@@ -58,6 +56,10 @@ extension WalletRPC {
         guard !password.isEmpty, !password.contains("\0") else { throw WalletRPCError.server(-22) }
         try await transitionBackground(locking: false, watchWallet: name) {
             try await openWallet(name: name, password: password)
+            // open_wallet reconstructs wallet2 with the launch arguments.
+            // Restore any live node change before permitting another refresh.
+            do { try await applySelectedNode() }
+            catch { throw EngineError.engine }
         }
     }
 

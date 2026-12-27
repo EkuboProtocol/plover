@@ -1,171 +1,6 @@
 import SwiftUI
 import WalletKit
 
-struct ContactsPage: View {
-    @EnvironmentObject private var wallet: WalletModel
-    @ViewState private var query = ""
-    @ViewState private var editing = false
-    @ViewState private var original: WalletContact?
-    @ViewState private var label = ""
-    @ViewState private var address = ""
-    @ViewState private var deleting: WalletContact?
-
-    private var contacts: [WalletContact] {
-        let term = query.trimmed
-        return wallet.contacts.filter {
-            term.isEmpty || $0.description.localizedCaseInsensitiveContains(term) ||
-            $0.address.localizedCaseInsensitiveContains(term)
-        }.sorted { $0.description.localizedStandardCompare($1.description) == .orderedAscending }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            if editing {
-                editor
-            } else {
-                HStack(spacing: 14) {
-                    TextField("Search names or addresses", text: $query)
-                        .textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                    Spacer()
-                    Button { edit(nil) } label: { Label("New contact", systemImage: "plus") }
-                        .buttonStyle(ActionStyle()).keyboardShortcut("n")
-                }
-                Divider()
-                let rows = contacts
-                if rows.isEmpty {
-                    if wallet.contacts.isEmpty {
-                        LibraryPlaceholder(symbol: "person.crop.rectangle.stack", title: "No contacts yet",
-                                           detail: "Save a name and Monero address in this wallet for future payments.")
-                    } else {
-                        LibraryPlaceholder(symbol: "magnifyingglass", title: "No matching contacts",
-                                           detail: "Try another name or part of an address.")
-                    }
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(rows) { contact in
-                                contactRow(contact)
-                                Divider()
-                            }
-                        }
-                    }
-                    Label("Saved in this wallet on your Mac", systemImage: "lock")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(.horizontal, 32).padding(.bottom, 23)
-        .disabled(wallet.busy)
-        .alert("Delete contact?", isPresented: Binding(
-            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
-        ), presenting: deleting) { contact in
-            Button("Delete", role: .destructive) {
-                wallet.run { rpc in
-                    try await rpc.deleteContact(id: contact.id)
-                    try await wallet.storeAndReload(rpc)
-                    wallet.toast("Contact deleted")
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { contact in
-            Text("Remove \(contact.description) (\(contact.address.abbreviated)) from this wallet? Payment history will stay unchanged.")
-        }
-    }
-
-    private func contactRow(_ contact: WalletContact) -> some View {
-        HStack(alignment: .top, spacing: 13) {
-            Image(systemName: "person").frame(width: 35, height: 35).background(Color.mist, in: Circle())
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 12) {
-                    Text(contact.description.isEmpty ? "Unnamed contact" : contact.description)
-                        .fontWeight(.semibold).lineLimit(1)
-                    Spacer()
-                    CopyButton(value: contact.address).accessibilityLabel("Copy address")
-                    Button {
-                        wallet.pendingRecipient = contact.address
-                        wallet.page = .send
-                    } label: {
-                        Label("Send", systemImage: "arrow.up.right")
-                    }
-                    Menu {
-                        Button("Edit contact…") { edit(contact) }
-                        Button("Delete contact…", role: .destructive) { deleting = contact }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Contact options")
-                }
-                Text(verbatim: contact.address)
-                    .font(.callout.monospaced()).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }.padding(.vertical, 14)
-    }
-
-    private var editor: some View {
-        VStack(alignment: .leading, spacing: 19) {
-            Text(original == nil ? "New contact" : "Edit contact").font(.title2.weight(.semibold))
-            Field("Name") {
-                TextField("Contact name", text: $label).entry()
-            }
-            Field("Monero address") {
-                HStack {
-                    TextField("Paste an address", text: $address, axis: .vertical)
-                        .font(.body.monospaced()).lineLimit(2...4).entry()
-                    ScanButton { value in
-                        if value.hasPrefix("monero:") {
-                            wallet.run { rpc in
-                                address = try await rpc.parseURI(value).address
-                                wallet.toast("Only the address was added")
-                            }
-                        } else {
-                            address = value
-                        }
-                    }
-                }
-            }
-            Text("Check the full address with your contact before saving.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { editing = false }.keyboardShortcut(.cancelAction)
-                Button("Save contact", action: save)
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                    .disabled(label.trimmed.isEmpty || address.trimmed.isEmpty ||
-                              (label.trimmed == original?.description && address.trimmed == original?.address))
-            }
-        }.card()
-    }
-
-    private func edit(_ contact: WalletContact?) {
-        original = contact
-        label = contact?.description ?? ""
-        address = contact?.address ?? ""
-        editing = true
-    }
-
-    private func save() {
-        let name = label.trimmed
-        let value = address.trimmed
-        if wallet.contacts.contains(where: { $0.id != original?.id && $0.address == value }) {
-            wallet.failure = "This address is already in your contacts."
-            return
-        }
-        wallet.run { rpc in
-            if let original {
-                try await rpc.editContact(id: original.id, address: value, description: name)
-            } else {
-                try await rpc.addContact(address: value, description: name)
-            }
-            try await wallet.storeAndReload(rpc)
-            editing = false
-            query = ""
-            wallet.toast("Contact saved")
-        }
-    }
-}
-
 struct CoinsPage: View {
     @EnvironmentObject private var wallet: WalletModel
     @ViewState private var query = ""
@@ -188,6 +23,7 @@ struct CoinsPage: View {
         let account: UInt32
         let scan: Date?
         let revision: Int
+        let switching: Bool
     }
 
     private var addressMap: [UInt32: WalletAddress] {
@@ -252,7 +88,7 @@ struct CoinsPage: View {
             }
         }
         .padding(.horizontal, 32).padding(.bottom, 23)
-        .task(id: Refresh(account: wallet.account, scan: wallet.lastScan, revision: revision)) { await load() }
+        .task(id: Refresh(account: wallet.account, scan: wallet.lastScan, revision: revision, switching: wallet.changingNode)) { await load() }
     }
 
     private func row(_ coin: WalletOutput, address: WalletAddress?) -> some View {
@@ -305,16 +141,21 @@ struct CoinsPage: View {
     }
 
     private func load() async {
-        guard let rpc = wallet.rpc else { return }
+        guard !wallet.changingNode, let rpc = wallet.rpc else { return }
+        let session = wallet.sessionID
         let account = wallet.account
+        func current() -> Bool {
+            !Task.isCancelled && session == wallet.sessionID && account == wallet.account &&
+                wallet.rpc === rpc && !wallet.changingNode
+        }
         loading = true
         failed = false
         do {
             let list = try await rpc.outputs(account: account)
-            guard !Task.isCancelled, wallet.rpc === rpc, account == wallet.account else { return }
+            guard current() else { return }
             wallet.outputs = list.sorted { $0.blockHeight > $1.blockHeight }
         } catch {
-            guard !Task.isCancelled, wallet.rpc === rpc else { return }
+            guard current() else { return }
             failed = true
             wallet.failure = wallet.errorText(error)
         }

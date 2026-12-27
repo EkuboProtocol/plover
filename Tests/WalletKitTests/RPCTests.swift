@@ -112,11 +112,6 @@ enum RPCTests {
             _ = try await rpc.parseURI(invoice + "&unrecognized=1")
             throw CheckFailure(errorDescription: "Unknown payment request field accepted")
         } catch WalletRPCError.invalidURI { }
-        let id = try await rpc.addContact(address: sub.address, description: "Draft")
-        try await rpc.editContact(id: id, address: sub.address, description: "Saved")
-        try require(try await rpc.addressBook().first?.description == "Saved", "Contact update")
-        try await rpc.deleteContact(id: id)
-        try require(try await rpc.addressBook().isEmpty, "Contact deletion")
         do {
             _ = try await rpc.prepareTransfer(account: 0, destinations: [.init(address: "example.invalid", amount: 1)])
             throw CheckFailure(errorDescription: "Alias accepted in transfer")

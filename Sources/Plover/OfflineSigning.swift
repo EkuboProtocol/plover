@@ -39,7 +39,9 @@ struct SigningPage: View {
                         Text("A view wallet can miss older spends. Check your available funds before preparing a payment.")
                     }
                 }
-                if submitMode { submission } else { preparation }
+                if wallet.hidden && submitted == nil {
+                    Button("Show amounts to continue") { wallet.hidden = false }
+                } else if submitMode { submission } else { preparation }
             } else if !wallet.watchOnly && wallet.route == .offline {
                 signing
             } else {
@@ -57,6 +59,9 @@ struct SigningPage: View {
         .disabled(wallet.busy || saving)
         .onChange(of: submitMode) { clear() }
         .onChange(of: wallet.account) { clear() }
+        .onChange(of: wallet.hidden) { _, hidden in
+            if hidden { confirmed = false }
+        }
         .onDisappear {
             panel?.cancel(nil)
             clear()
@@ -72,7 +77,6 @@ struct SigningPage: View {
                     Spacer()
                     Button("Save unsigned file…") { save(unsigned.file, signed: false) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(wallet.hidden)
                 }
             } header: {
                 Text("Unsigned payment")
@@ -93,6 +97,7 @@ struct SigningPage: View {
                         guard let value = XMR.parse(amount) else { return }
                         let target = WalletDestination(address: address.trimmed, amount: value)
                         wallet.run { rpc in
+                            guard ready, !wallet.hidden else { throw CancellationError() }
                             let file = try await rpc.prepareUnsignedTransfer(account: wallet.account, destination: target)
                             try Task.checkCancellation()
                             address = target.address
@@ -100,10 +105,10 @@ struct SigningPage: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!ready || address.trimmed.isEmpty || (XMR.parse(amount) ?? 0) == 0 || wallet.hidden)
+                    .disabled(!ready || address.trimmed.isEmpty || (XMR.parse(amount) ?? 0) == 0)
                 }
             } footer: {
-                Text(wallet.hidden ? "Show amounts to review a payment." : "Use one recipient per file. The fee is calculated before export.")
+                Text("Use one recipient per file. The fee is calculated before export.")
             }
         }
     }
@@ -139,7 +144,6 @@ struct SigningPage: View {
                     Spacer()
                     Button("Sign offline") {
                         wallet.run { rpc in
-                            try await wallet.authorizePayment("Sign the reviewed Monero payment offline", using: rpc)
                             guard confirmed, !wallet.hidden else { throw CancellationError() }
                             let result = try await rpc.signTransfer(request)
                             try Task.checkCancellation()
@@ -189,8 +193,7 @@ struct SigningPage: View {
                     Spacer()
                     Button("Verify and submit") {
                         wallet.run { rpc in
-                            try await wallet.authorizePayment("Submit the signed Monero payment after fingerprint verification", using: rpc)
-                            guard ready else { throw CancellationError() }
+                            guard ready, !wallet.hidden else { throw CancellationError() }
                             self.incoming = nil
                             let txid = try await rpc.submitTransfer(incoming, expectedFingerprint: expected)
                             try Task.checkCancellation()

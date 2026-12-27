@@ -41,7 +41,7 @@ struct PloverApp: App {
                 Button("Settings…") {
                     if wallet.showingDashboard { wallet.navigate(to: .settings) }
                     else if wallet.screen != .locked { wallet.networkSheet = true }
-                }.keyboardShortcut(",").disabled(wallet.busy || wallet.screen == .backup || wallet.screen == .locked)
+                }.keyboardShortcut(",").disabled((wallet.busy && !wallet.changingNode) || wallet.screen == .backup || wallet.screen == .locked)
             }
             CommandMenu("Wallet") {
                 Button("Lock Wallet") { wallet.lockForPrivacy() }
@@ -55,10 +55,10 @@ struct PloverApp: App {
                 Button("Refresh") { wallet.refresh() }.keyboardShortcut("r")
                     .disabled(wallet.route == .offline || wallet.screen != .wallet || wallet.syncing)
                 Divider()
-                ForEach(Array(Page.allCases.prefix(5).enumerated()), id: \.element) { i, page in
+                ForEach(Array(Page.allCases.prefix(3).enumerated()), id: \.element) { i, page in
                     Button(page.rawValue) { wallet.navigate(to: page) }
                         .keyboardShortcut(KeyEquivalent(Character(String(i + 1))))
-                        .disabled(wallet.busy || !wallet.showingDashboard)
+                        .disabled((wallet.busy && !wallet.changingNode) || !wallet.showingDashboard)
                 }
             }
         }
@@ -82,8 +82,6 @@ struct PloverApp: App {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         observeSessionLocks(system: NSWorkspace.shared.notificationCenter, distributed: DistributedNotificationCenter.default())
-        NotificationCenter.default.addObserver(self, selector: #selector(minimized),
-                                               name: NSWindow.didMiniaturizeNotification, object: nil)
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { event in
             self.activity = ProcessInfo.processInfo.systemUptime
             return event
@@ -101,7 +99,6 @@ struct PloverApp: App {
         }
     }
 
-    @objc func minimized() { if wallet?.lockOnMinimize == true { lockNow() } }
     @objc func lockNow() {
         activity = ProcessInfo.processInfo.systemUptime
         guard let wallet else { return }
@@ -150,7 +147,7 @@ struct RootView: View {
                 case .welcome: Welcome()
                 case .create, .recover: Setup()
                 case .backup: Backup()
-                case .wallet, .viewing: Dashboard()
+                case .wallet: Dashboard()
                 case .locked: LockedWallet()
                 }
             }
@@ -171,7 +168,7 @@ struct RootView: View {
             get: { wallet.screen != .locked && wallet.networkSheet },
             set: { wallet.networkSheet = $0 && wallet.screen != .locked }
         )) { NetworkSettings().environmentObject(wallet) }
-        .alert("Plover", isPresented: Binding(get: { wallet.failure != nil && wallet.accessPage == nil }, set: { if !$0 { wallet.failure = nil } })) {
+        .alert("Plover", isPresented: Binding(get: { wallet.failure != nil }, set: { if !$0 { wallet.failure = nil } })) {
             Button("OK") { wallet.failure = nil }
         } message: {
             Text(wallet.alertMessage)

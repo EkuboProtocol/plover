@@ -110,9 +110,9 @@ import WalletKit
 
     private static func assertHidden(_ wallet: WalletModel) throws {
         try require(wallet.screen == .locked && wallet.hasSession && wallet.rpc == nil && !wallet.canSpend &&
-                    wallet.backup.isEmpty && !wallet.networkSheet && wallet.accessPage == nil &&
+                    wallet.backup.isEmpty && !wallet.networkSheet &&
                     wallet.balance == nil && wallet.accounts.isEmpty && wallet.addresses.isEmpty &&
-                    wallet.transfers.isEmpty && wallet.outputs.isEmpty && wallet.contacts.isEmpty,
+                    wallet.transfers.isEmpty && wallet.outputs.isEmpty,
                     "Wallet lock left visible data or shut down the scanner.")
     }
 

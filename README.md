@@ -2,14 +2,14 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.6 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+**0.1.7 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
 
 ## System requirements
 
 * Apple silicon (arm64) and macOS 14 Sonoma or later. The binary targets 14.0. Tests have run on macOS 26 in GitHub Actions and locally on macOS 27.3.1. No Intel build.
 * The installed app takes about 42 MiB. Allow additional space for wallet history, Tor state and any exports. A local blockchain is optional and needs its own storage.
 * The Mac must provide the system security frameworks, libcurl, `/usr/bin/openssl` and `/usr/bin/sandbox-exec`. If isolation cannot start, the wallet cannot unlock. No Homebrew packages or separate Tor installation are needed to run the app.
-* Sync requires internet access that permits Tor, or your own Monero node on this Mac. Setup and recovery run offline. Set up Mac authentication for sending, revealing keys and optional Keychain unlock. Touch ID is optional.
+* Sync requires internet access that permits Tor, or your own Monero node on this Mac. Setup and recovery run offline. Mac authentication is required to reveal wallet secrets or unlock using Keychain. Touch ID is optional.
 
 ![Plover welcome screen](docs/welcome.png)
 
@@ -17,59 +17,60 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 
 1. A new installation starts on **Stagenet**, which has no monetary value. Check the network shown at the top right before creating or restoring a wallet. The network menu offers **Offline**, **Tor**, or **Local node**.
 2. Create a wallet with a unique password. Plover accepts any nonempty password without a null character. Short passwords give little protection against guessing. Write down the 25 words in order, check the requested words, and keep the backup offline. Wallet names appear in local filenames.
-3. Unlock with **Sync over Tor** for remote sync, or **Offline** for saved balances. Plover connects to a v3 onion node through its own Tor client. The local-node option only reaches a selected port on 127.0.0.1. After a successful login with automatic Tor, Plover selects it again for that wallet on this Mac. No connection starts until you choose to open or scan. Choosing Offline, a manual node or a local node clears this preference. Saving the password in the local Mac Keychain is optional. You can remove it in Settings.
-4. Watch **Overview** for the scan height, node head, blocks left and estimated time. Wait for sync before sharing an address. Use a new subaddress per payer in **Receive**. Copying an unlabelled address or request reserves it locally. Choose **Mark shared** after showing its QR code. **All** includes primary and used addresses.
-5. Verify every recipient, net amount and fee before confirming a payment. An interrupted submission can still succeed. Check the transaction ID before retrying.
+3. Choose **Sync over Tor** or your own local node, then unlock once. **Offline** shows saved balances. Plover remembers automatic Tor for that wallet after a successful login. Launching the app alone starts no connection. You can save the password in this Mac’s Keychain.
+4. Wait for sync before sharing a receiving address. Use a fresh subaddress per payer in **Receive**. Copying reserves an unlabelled address. Choose **Mark shared** after showing a QR code. **Manage addresses → All** includes primary and used addresses.
+5. In **Send**, check each recipient, amount and fee before **Confirm and send**. Open **Advanced** in the payment form for additional recipients, fees and source addresses. An interrupted payment may have reached the network. Check its status before retrying.
 
-### Sync and lock
+### One unlock
 
-**Open a wallet online, then lock your Mac.** Leave Plover running and the laptop lid open. With the default settings, Plover hides the wallet and keeps scanning on the same connection. You can lock the Mac as soon as you submit the wallet password. A successful login then finishes with the wallet hidden. With Keychain, complete Mac authentication first. To hide the wallet from the start, select **Start sync locked** at login.
+Opening a full wallet enables viewing and signing together. You can open every page, including Settings, during a long scan. Sending still needs a successful sync. Imported watch-only wallets have no spend key.
 
-**⌘L** locks Plover without locking the Mac. During the switch to view-only scanning, **Wallet hidden** means Plover is still waiting for Monero to drop spending access. **Wallet locked** shows scan progress and **Caught up with node** when the local height matches a recent report. A remote node can be behind or give an incorrect height. **⇧⌘L** stops the scan and closes the wallet. Offline wallets and wallets in the middle of sensitive actions close on lock. If Monero cannot switch to background sync in time, Plover closes the wallet. See the [lock timing and memory limits](SECURITY.md#background-sync-and-locking).
+**Anyone at an unlocked spending wallet can approve payments.** Sending, signing offline and submitting a signed file require review and confirmation without another password or Mac authentication prompt. This also applies if you previously chose to authenticate every payment. Revealing a wallet secret or retrieving a password from Keychain still requires Mac authentication.
 
-In **Settings → Background sync**, both options are on by default.
+**Settings → Privacy → Lock after inactivity** defaults to **Never**. The wallet stays unlocked even when minimized. Choose a timer if you want it to lock automatically. A previously selected timer still applies.
 
-* **Keep syncing while locked** lets Monero scan with the private view key. Turning it off closes the wallet on each lock. Turning it off during view-only scanning asks you to confirm closing the wallet now.
-* **Prevent idle sleep while catching up** asks macOS to keep the Mac awake while the display can sleep. This uses more battery. Plover releases the request when it reaches the node’s reported height or goes ten minutes without advancing locally. It can keep scanning new blocks while the Mac is awake. Closing the lid, choosing Sleep or losing the network can interrupt progress.
+### Sync while locked
 
-**Lock after inactivity** defaults to **Never** and **Lock on minimize** is off by default. If you previously set a timer, your choice stays in effect. With Never, an eligible online spending wallet switches to view-only after five idle minutes. Anyone at the unlocked Mac can see the dashboard. Offline spending wallets, busy operations and wallets without background sync close after five idle minutes instead. Set an inactivity timer in **Settings → Privacy** if you want the screen to hide automatically.
+Open a wallet online and press **⌘L** or lock your Mac. Leave Plover running and the lid open. By default, the wallet hides and Monero keeps scanning with the view key. Choose **Start sync locked** at login to keep details hidden from the start.
 
-For a long catch-up over Tor, Plover can start in view-only mode before the first download. You can check incoming payments, switch accounts, search activity and open **Settings** without interrupting the scan. The **estimated balance** can include spent funds. Choose **Unlock wallet controls** to manage passwords, keys, payment approval or rescans.
+* **Wallet hidden** means Monero may still hold spending access during the transition. **Wallet locked** shows progress. **Caught up with node** means the local height matches a recent node report.
+* A slow block download can delay unlocking. **Cancel unlock** or **Esc**, when available, keeps scanning with the wallet locked.
+* **⇧⌘L** stops sync and closes the wallet. Offline wallets, busy operations and failed transitions can also close the wallet on lock. See [lock timing and memory limits](SECURITY.md#background-sync-and-locking).
 
-Restoring full wallet access can take minutes if Monero is downloading a batch of blocks over Tor. **Cancel unlock** or **Esc** returns you to the previous screen without restoring spending access. Scanning continues. The button disappears once Monero begins checking the password and merging payments. To see the last saved balances without waiting for a slow node, press **⇧⌘L**, then choose **Offline** and unlock again. The next scan may repeat work since the last save.
+In **Settings → Background sync**, both options default to on. Disable **Keep syncing while locked** to close the wallet on every lock. **Prevent idle sleep while catching up** lets the display sleep while keeping the Mac awake. This uses battery until the wallet catches up or goes ten minutes without local progress. Closing the lid, choosing Sleep or losing the network can interrupt scanning.
 
-Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, and **⌘1** through **⌘5** for the first five pages. **⌘,** opens settings.
-
-### Payment approval
-
-In **Settings → Privacy → Payment approval**, the default **Allow recent Mac authentication** lets you confirm one payment within two minutes of a Keychain unlock without a second Mac prompt. A password unlock alone does not qualify. Choose **Mac authentication every time** to require a fresh prompt for each payment.
-
-**Allow any recent wallet unlock** also accepts a wallet password. Enabling it requires Mac authentication. Anyone with access to the open wallet during that window can confirm a payment. The two minutes start at authentication, including time spent waiting for the node. Locking or changing this setting clears the approval. The same policy applies to offline signing and submission of a signed file. Always review the payment details or signed file fingerprint before confirming.
+Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, **⌘1** through **⌘3** for the first three pages and **⌘,** to open Settings.
 
 ## Wallet features
 
 | Area | Included |
 | --- | --- |
 | Recovery | 24- or 25-word Monero mnemonics, unencrypted 16-word Feather Polyseed, optional seed offset, primary address with private keys, and view-only wallets |
-| Accounts | Separate accounts, ten unassigned receiving subaddresses per account, local labels, contacts and notes |
-| Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, reviewed transactions and Mac authentication |
+| Accounts | Separate accounts, ten unassigned receiving subaddresses per account, local labels and transaction notes |
+| Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, transaction review and confirmation |
 | Activity | Search, direction filters, confirmations, transaction IDs, local transaction notes, local CSV export and blockchain rescan |
-| Advanced | Freeze or thaw unspent outputs, sign and verify messages, generate and check payment and spend proofs, and offline file signing |
-| Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Automatic view-only sync, locking with macOS, optional inactivity and minimize locks |
+| Advanced | Expand the sidebar section for **Outputs**, **Offline signing** and **Proofs**, including message signing and verification |
+| Privacy | No analytics, price feeds, update requests, public DNS aliases or direct remote node mode. Locked background sync, locking with macOS and optional inactivity timers |
+
+Plover no longer includes Contacts. Existing address book entries stay in the wallet files.
 
 ![Plover scan display using simulated progress on a disposable wallet](docs/overview.png)
 
-**Automatic Tor selection** checks the public status of up to three randomly ordered bundled onions, one at a time, before opening the wallet. Each gets up to ten seconds. Plover uses the first responsive node that reports being synced on your network. Only that node gets wallet requests. A quick status reply does not predict sustained block download speed. Open **Connection → Tor → Manual** to use one specific onion without the preliminary checks.
+### Choosing a Tor node
 
-Monero reports scanned height between batches. After 45 seconds without a new height, the ETA disappears. **Loading blocks** and **Waiting for progress** can both appear during a slow download. If the height stays unchanged, use **Change node…** on Overview or click the connection at the bottom of the sidebar. Select **Automatic → Try another node**, then unlock again. Plover skips the previous endpoint and resumes from the last saved checkpoint. Your Mac may repeat recent work. Large restores over Tor can be slow even on a responsive node.
+**Automatic** compares up to three random onion nodes in parallel. It checks their public status over Tor and prefers the fastest valid repeat reply after circuit setup. A fast reply does not guarantee fast block downloads. Only the selected node receives wallet requests. Each candidate can see when it was checked. **Manual** uses your chosen onion without the comparison.
 
-The progress bar covers the current scan. The ETA uses recent scan speed and ignores the first jump over pre-restore blocks. It warms up over several height samples, disappears on stalls and can change as block sizes or Tor performance vary. During initial header download a provisional target may be shown as **estimated**. It uses the latest bundled checkpoint, the local clock and two minutes per block. The selected node’s reported head replaces this estimate as soon as available. The node can be behind or wrong. Change nodes from the connection menu if necessary. Plover does not ask another server to verify the height.
+If a node feels slow, choose **Switch node** in **Overview** or **Settings**. Plover compares a fresh sample excluding the current node. It keeps the wallet and Tor session open without another password. Monero may need to finish a block download before switching.
+
+In manual mode, choose **Connection → Automatic → Switch node** to compare alternatives. Plover never changes nodes on its own during a scan. Read about the [privacy trade-offs](SECURITY.md#choosing-a-tor-node).
+
+**Overview** shows the scanned height, node height, remaining blocks and an ETA based on recent progress. Until the first node report, the target may be an offline estimate. Monero reports progress between batches, so a slow download can leave the height unchanged. The ETA disappears after 45 seconds without progress. A node can report an incorrect height.
 
 ### Recovery from Feather
 
 Keep the original backup. Choose the network first. Enter a restore height or date **before** the first payment. An empty height uses the embedded birthday for Polyseed or scans from genesis for a classic phrase. A height that is too high can hide payments. A different seed offset produces a different wallet. Compare the primary address with a known address before use. The password used to encrypt the local wallet is separate from the seed offset.
 
-Plover derives an equivalent 25-word Monero mnemonic for a recovered Polyseed. An exported mnemonic already incorporates any applied offset. Leave the offset field empty when restoring the export. When using the original words, enter the original offset. The original words, offset, labels and contacts cannot be reconstructed from that mnemonic. Original Feather files are never modified. Do not copy a live wallet's files between running wallet apps.
+Plover derives an equivalent 25-word Monero mnemonic for a recovered Polyseed. An exported mnemonic already incorporates any applied offset. Leave the offset field empty when restoring the export. When using the original words, enter the original offset. The original words, offset and local labels cannot be reconstructed from that mnemonic. Original Feather files are never modified. Do not copy a live wallet's files between running wallet apps.
 
 ### Offline signing
 
@@ -115,7 +116,7 @@ The regtest uses a dedicated offline fake chain, generated test funds and a test
 
 The [locked catch-up test](Tests/LockedCatchUp.swift) invokes Plover’s Mac lock handler with a disposable wallet and a local test chain. It checks the macOS sleep assertion, hidden wallet data, restricted reads and spending, progress to the node’s tip, release of the assertion, and later blocks on the same session. The computer itself stays unlocked. See the [manual lock checks](docs/VERIFY.md#test-the-lock-behavior) for an actual Mac screen lock.
 
-The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching after closing the first session. Use `--automatic-tor --mac-lock` to invoke the Mac lock handler, wait for a disposable restore to reach the reported tip while hidden, and verify that idle sleep prevention ends before unlocking. Use `--automatic-tor --start-locked` to check that a locked wallet scans blocks and unlocks on the same Tor session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
+The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching in the same session. Use `--automatic-tor --mac-lock` to invoke the Mac lock handler, wait for a disposable restore to reach the reported tip while hidden, and verify that idle sleep prevention ends before unlocking. Use `--automatic-tor --start-locked` to check that a locked wallet scans blocks and unlocks on the same Tor session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
 ### Blood and upstream sources
 

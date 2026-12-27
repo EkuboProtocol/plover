@@ -9,6 +9,8 @@ public actor Backend {
     public private(set) var selectedOnion: String?
     public private(set) var initialNodeHeight: UInt64?
     private var tor: TorService?
+    private var torSession: (chain: Chain, port: UInt16)?
+    private var choosing = false
     private var guardian: Process?
     private var lifeline: FileHandle?
     private var rpc: WalletRPC?
@@ -23,7 +25,6 @@ public actor Backend {
     }
 
     public func start(chain: Chain, route: Route, skippingOnion: String? = nil,
-                      checking: @escaping @Sendable (Int, Int) -> Void = { _, _ in },
                       progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> WalletRPC {
         guard !started, !closed else { throw EngineError.unavailable }
         started = true
@@ -49,8 +50,7 @@ public actor Backend {
                 proxy = port
                 if route == .automaticTor {
                     let candidates = TorNodeSelection.candidates(chain, skipping: skippingOnion)
-                    let selection = try await TorNodeSelection.select(chain: chain, candidates: candidates,
-                                                                       checking: checking) { node in
+                    let selection = try await TorNodeSelection.select(chain: chain, candidates: candidates) { node in
                         try await TorStatusRequest.fetch(node: node, proxy: port)
                     }
                     resolved = .tor(selection.node)
@@ -58,6 +58,7 @@ public actor Backend {
                 }
                 guard await client.isRunning, case .tor(let selected) = resolved else { throw EngineError.route }
                 selectedOnion = selected
+                torSession = (chain, port)
             }
             try Task.checkCancellation()
             guard !closed else { throw CancellationError() }
@@ -122,6 +123,59 @@ public actor Backend {
         }
     }
 
+    /// Only this backend can issue a choice. Lock, wallet change and a
+    /// successful node switch all invalidate the previous RPC generation.
+    public struct TorChoice: Sendable {
+        public let node: String
+        public let height: UInt64
+        fileprivate let generation: UUID
+    }
+
+    /// Compare a fresh sample without pausing the active download or touching
+    /// the wallet. The current onion is excluded even for manual connections.
+    public func selectReplacement() async throws -> TorChoice {
+        guard !choosing, !closed, let torSession, let selectedOnion,
+              let rpc, let generation = rpc.unlockedGeneration else { throw EngineError.route }
+        choosing = true
+        defer { choosing = false }
+        guard await isRunning, !closed else { throw EngineError.engine }
+        let candidates = TorNodeSelection.candidates(torSession.chain, skipping: selectedOnion)
+        let selection = try await TorNodeSelection.select(chain: torSession.chain, candidates: candidates) { node in
+            try await TorStatusRequest.fetch(node: node, proxy: torSession.port)
+        }
+        try Task.checkCancellation()
+        guard !closed, rpc.unlockedGeneration == generation else { throw CancellationError() }
+        return TorChoice(node: selection.node, height: selection.height, generation: generation)
+    }
+
+    /// The caller suspends foreground wallet work during this operation and
+    /// resumes its refresh timer afterwards, including on pre-switch failure.
+    public func switchTorNode(_ choice: TorChoice) async throws {
+        guard !choosing, !closed, let torSession, let rpc, let current = selectedOnion,
+              current != choice.node, rpc.unlockedGeneration == choice.generation,
+              Route.validOnion(choice.node), torSession.chain.onions.contains(choice.node)
+        else { throw EngineError.route }
+        choosing = true
+        defer { choosing = false }
+        guard await isRunning, !closed else { throw EngineError.engine }
+        try await rpc.pauseForSwitch(generation: choice.generation)
+        guard await isRunning, !closed else { throw EngineError.engine }
+        try Task.checkCancellation()
+        guard rpc.unlockedGeneration == choice.generation else { throw CancellationError() }
+        do {
+            try await rpc.replaceTorNode(choice.node, generation: choice.generation)
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
+            selectedOnion = choice.node
+            initialNodeHeight = choice.height
+        } catch {
+            // A lost response may mean the daemon already changed. Never
+            // show the previous route or continue an ambiguous session.
+            await stop()
+            throw EngineError.engine
+        }
+    }
+
     // Ask the kernel for a free port immediately before launch. The transport
     // still pins the new key in case another listener binds it before us.
     private static func availablePort() throws -> UInt16 {
@@ -167,6 +221,7 @@ public actor Backend {
     public func stop() async {
         if closed { return }
         closed = true
+        torSession = nil
         rpc?.invalidate()
         rpc = nil
         try? lifeline?.close()

@@ -1,17 +1,17 @@
-# Verify Plover 0.1.6 alpha
+# Verify Plover 0.1.7 alpha
 
 **Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
 
-This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.5](https://github.com/moodysalem/plover/blob/v0.1.5/docs/VERIFY.md), [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.6](https://github.com/moodysalem/plover/blob/v0.1.6/docs/VERIFY.md), [0.1.5](https://github.com/moodysalem/plover/blob/v0.1.5/docs/VERIFY.md), [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
 
 ## Expected release
 
 | Item | Expected value |
 | --- | --- |
-| Disk image | `Plover-0.1.6-arm64.dmg` |
-| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.6) and the attached `SHA256SUMS` file |
+| Disk image | `Plover-0.1.7-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.7) and the attached `SHA256SUMS` file |
 | App identifier | `com.moodysalem.Plover` |
-| Bundle version | `7` |
+| Bundle version | `8` |
 | Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
 | Apple Team ID | `25NDUU3KKC` |
 | Notarization | Apple ticket stapled to the final DMG |
@@ -29,7 +29,7 @@ Confirm the fingerprint and release digest with the maintainer through an indepe
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.6-arm64.dmg
+image=Plover-0.1.7-arm64.dmg
 shasum -a 256 "$image"
 cat SHA256SUMS
 hdiutil verify "$image"
@@ -47,7 +47,7 @@ The commands below mount the verified DMG read-only at a fresh path, check the a
 ```sh
 /bin/bash <<'VERIFY'
 set -euo pipefail
-image=Plover-0.1.6-arm64.dmg
+image=Plover-0.1.7-arm64.dmg
 expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 digest=$(shasum -a 256 "$image")
 [[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
@@ -80,8 +80,8 @@ mounted=1
 app="$volume/Plover.app"
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.6 ]]
-[[ "$(plutil -extract CFBundleVersion raw "$plist")" == 7 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.7 ]]
+[[ "$(plutil -extract CFBundleVersion raw "$plist")" == 8 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
 verify_signer "$app"
 bin="$app/Contents/Resources/runtime/bin"
@@ -98,17 +98,19 @@ If all checks pass, reopen the verified DMG and drag Plover to Applications. If 
 
 ## Check Tor node selection
 
-Create a disposable Stagenet wallet offline. When opening it with automatic Tor selection, Plover asks up to three bundled onion nodes for their public status, one at a time, through Tor. It stops at the first responsive node that reports it is synced. These checks happen before the wallet opens. Each contacted node can observe the timing of its status request, and a node can misreport its status.
+Create a disposable Stagenet wallet offline. Choose **Tor → Automatic** before opening it. Plover compares up to three random onion nodes in parallel and times a repeat status request to estimate latency. Each candidate can see the timing of its requests. Probes carry no wallet details. Only the selected node receives wallet sync requests. A quick status reply does not guarantee a fast scan.
 
-Only the selected node receives wallet sync requests. Plover never scans through multiple nodes in parallel or silently switches nodes during a scan. To choose a specific node instead, select a v3 `.onion` address manually in the connection settings before opening the wallet.
+1. Check **Settings → Node details**. Choose **Switch node**. A successful switch should show a different onion without closing the wallet or asking for another password. The change may wait for a block download. If no candidate qualifies, the existing node should remain selected.
+2. Close and reopen Plover. Automatic Tor should still be selected for the same wallet. The app should wait for you to open the wallet or start a locked scan before connecting.
+3. Use **Manual** to select a specific onion without comparison requests. Plover does not silently switch nodes. To compare alternatives, explicitly select **Automatic** in the connection settings.
 
-After a successful login with automatic Tor selection, close and reopen Plover. It remembers that choice for that wallet. Launching Plover alone makes no Tor connection. Node checks start when you request an unlock or start a locked scan.
+See the [selection algorithm and privacy limits](../SECURITY.md#choosing-a-tor-node).
 
 ## Test the lock behavior
 
 Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node. Keep Plover running and the laptop lid open. For a visible catch-up test, use a disposable wallet that has blocks left to scan.
 
-1. Open **Settings → Background sync**. Both **Keep syncing while locked** and **Prevent idle sleep while catching up** default to on. In **Settings → Privacy**, the default inactivity timer is **Never** and **Lock on minimize** is off. Earlier preferences persist.
+1. Open **Settings → Background sync**. Both **Keep syncing while locked** and **Prevent idle sleep while catching up** default to on. In **Settings → Privacy**, the default inactivity timer is **Never**. A previously chosen timer still applies.
 2. From **Overview**, note the current height and remaining blocks. Press **⌘L** while blocks are downloading. Check that the wallet name, amounts, history and exact heights are hidden and the lock screen shows progress. You may briefly see **Wallet hidden** before **Wallet locked**. While Monero switches to view-only mode, its engine can still hold the spend key. Plover revokes ordinary wallet requests and waits up to 120 seconds for a busy refresh or three seconds otherwise. A failed switch closes the wallet.
 3. Lock macOS and let the display sleep. After allowing time for blocks to download, sign back in to the Mac. The wallet should still be locked. Look for progress or **Caught up with node**. Unlock Plover and compare the scanned height with the node’s report. A node can report an incorrect height.
 4. Repeat with **Start sync locked** at login. Also try locking macOS immediately after submitting the password during a normal online login. A successful login should finish with wallet details hidden in both cases. With Keychain, complete Mac authentication before locking the Mac.
@@ -117,10 +119,11 @@ Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local no
 
 The idle sleep request uses additional battery power and ends when the local scan reaches the reported head, the wallet closes or ten minutes pass without a local height increase. Actual system sleep, closing the lid or a lost connection can interrupt scanning. The [automated check](../README.md#verification) uses `scripts/check-interface.sh --locked-catch-up` to exercise the app’s lock handler, inspect macOS power assertions and verify catch-up on an isolated test chain. It leaves the Mac itself unlocked.
 
-### Check view-only access and payment approval
+### Check one-unlock access
 
-* With the default timer, leave the eligible online wallet idle for five minutes. Overview should stay visible in view-only mode. Long Tor restores can start there automatically. Open **Settings**. You should be able to see the connection, lock and sleep preferences without unlocking. **Unlock wallet controls** should ask for access. Press **⌘L** to hide the dashboard.
-* With full wallet access, check **Settings → Privacy → Payment approval**. The default **Allow recent Mac authentication** lets one explicit payment confirmation use a Keychain unlock within two minutes. A wallet password alone does not qualify. Choose **Mac authentication every time**, then select **Allow any recent wallet unlock** and cancel the Mac prompt. Check that the stricter choice remains in effect. Restore your preferred setting. Locking clears any remaining approval.
+* Open a full wallet with **Never** selected. During catch-up, open Settings and switch between Overview, Send and Receive. Expand **Advanced** in the sidebar for Outputs, Offline signing and Proofs. No page should ask for a second unlock. Sending still needs a successful sync.
+* Minimize the window, wait five minutes and bring it back. If macOS stayed unlocked and the display stayed awake, the wallet should still have spending access. Set a short inactivity timer and wait again. Wallet details should now disappear and the online scan should continue.
+* With disposable test funds only, review the recipient, amount and fee. Confirming a payment no longer asks for another password or Mac authentication. **Anyone using the unlocked wallet can approve payments.** Retrieving a Keychain password and revealing wallet secrets should still require Mac authentication.
 
 Read the [privacy model](../SECURITY.md#background-sync-and-locking) for the limits of local protection and network privacy.
 
