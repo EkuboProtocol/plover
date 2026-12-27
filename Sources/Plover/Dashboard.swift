@@ -35,9 +35,6 @@ struct Dashboard: View {
                 navigation(.overview)
                 navigation(.send)
                 navigation(.receive)
-                Divider().padding(.vertical, 8)
-                navigation(.coins)
-                navigation(.tools)
                 Spacer(minLength: 8)
                 navigation(.settings)
                 Divider().padding(.vertical, 8)
@@ -61,7 +58,6 @@ struct Dashboard: View {
                         Text("Switching node…").font(.callout).foregroundStyle(.secondary)
                     } else if wallet.page != .overview && wallet.syncing { ScanStatus(compact: true) }
                     if wallet.busy { ProgressView().controlSize(.small) }
-                    if wallet.watchOnly { Text("View-only").fontWeight(.medium).foregroundStyle(.orange) }
                     Button { wallet.hidden.toggle() } label: {
                         Image(systemName: wallet.hidden ? "eye.slash" : "eye")
                     }.accessibilityLabel(wallet.hidden ? "Show amounts" : "Hide amounts")
@@ -85,8 +81,6 @@ struct Dashboard: View {
                     case .overview: Overview()
                     case .send: SendPage()
                     case .receive: ReceivePage()
-                    case .coins: CoinsPage()
-                    case .tools: ToolsPage()
                     case .settings: Preferences()
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -294,10 +288,6 @@ struct Overview: View {
         VStack(spacing: 17) {
             balance
             ScanStatus()
-            if wallet.watchOnly {
-                Text("A view-only balance may include spent outputs until key images are available.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
             HStack(spacing: 14) {
                 Text("Activity").font(.title2.weight(.semibold))
                 Spacer()
@@ -348,15 +338,15 @@ struct Overview: View {
                     .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .leading, endPoint: .trailing))
             }
             VStack(alignment: .leading, spacing: 12) {
-                Text(wallet.watchOnly ? "Estimated balance" : "Available balance")
+                Text("Available balance")
                     .font(.system(size: 14, weight: .medium)).opacity(0.78)
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Text(wallet.amount(wallet.watchOnly ? (wallet.balance?.balance ?? 0) : (wallet.balance?.unlockedBalance ?? 0)))
+                    Text(wallet.amount(wallet.balance?.unlockedBalance ?? 0))
                         .font(.system(size: 40, weight: .medium, design: .rounded))
                         .lineLimit(1).minimumScaleFactor(0.48).monospacedDigit()
                     Text("XMR").font(.title3.bold()).opacity(0.76)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 165)
-                if !wallet.watchOnly, let b = wallet.balance, b.unlockedBalance < b.balance {
+                if let b = wallet.balance, b.unlockedBalance < b.balance {
                     Text("\(wallet.amount(b.balance - b.unlockedBalance)) XMR locked · \(b.blocksToUnlock) blocks")
                         .font(.caption)
                 }

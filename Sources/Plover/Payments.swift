@@ -50,18 +50,13 @@ struct SendPage: View {
     private let speeds = ["Automatic", "Slow", "Normal", "Fast", "Fastest"]
 
     @ViewBuilder private var editor: some View {
-        if wallet.watchOnly || wallet.route == .offline {
+        if wallet.route == .offline {
             ContentUnavailableView {
-                if wallet.route == .offline { Label("Wallet offline", systemImage: "wifi.slash") }
-                else { Label("View-only wallet", systemImage: "eye") }
+                Label("Wallet offline", systemImage: "wifi.slash")
             } description: {
-                Text(wallet.route == .offline
-                     ? "Connect over Tor to send a payment."
-                     : "This wallet can view balances and receive payments, but cannot sign transfers.")
+                Text("Connect over Tor to send a payment.")
             } actions: {
-                if wallet.route == .offline {
-                    Button("Connection settings") { wallet.networkSheet = true }.buttonStyle(ActionStyle())
-                }
+                Button("Connection settings") { wallet.networkSheet = true }.buttonStyle(ActionStyle())
             }
         } else {
             ForEach($rows) { recipient($0) }

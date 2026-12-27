@@ -5,11 +5,6 @@ import WalletKit
 /// answers status probes but never connects to the network or reads blocks.
 enum TorSwitchTests {
     static func run() async throws {
-        try await run(watchOnly: false)
-        try await run(watchOnly: true)
-    }
-
-    private static func run(watchOnly: Bool) async throws {
         let files = FileManager.default
         let base = URL(fileURLWithPath: files.currentDirectoryPath)
         let root = base.appendingPathComponent(".build/switch-\(UUID())")
@@ -27,7 +22,7 @@ enum TorSwitchTests {
         let vault = Vault(root: root.appendingPathComponent("Vault"))
         let engine = Backend(binaries: root, vault: vault)
         do {
-            try await exercise(engine, vault: vault, watchOnly: watchOnly)
+            try await exercise(engine, vault: vault)
         } catch {
             await engine.stop()
             throw error
@@ -35,18 +30,12 @@ enum TorSwitchTests {
         await engine.stop()
     }
 
-    private static func exercise(_ engine: Backend, vault: Vault, watchOnly: Bool) async throws {
+    private static func exercise(_ engine: Backend, vault: Vault) async throws {
         let directory = vault.root.appendingPathComponent("Tor")
         let password = UUID().uuidString
         let initial = Chain.stage.preferredOnion
         let wallet = try await engine.start(chain: .stage, route: .tor(initial))
         try await wallet.createWallet(name: "Disposable", password: password)
-        let address = try await wallet.accounts()[0].baseAddress
-        if watchOnly {
-            let view = try await wallet.viewKey()
-            try await wallet.closeWallet()
-            try await wallet.restoreKeys(name: "Watch", password: password, address: address, viewKey: view, height: 1)
-        }
         let attempts = directory.appendingPathComponent("attempts")
         func checkEndpoint(_ expected: String) async throws {
             try Data().write(to: attempts)
@@ -77,16 +66,10 @@ enum TorSwitchTests {
         try await checkEndpoint(choice.node)
         let stale = try await select()
         try await wallet.closeWallet()
-        try await wallet.openWallet(name: watchOnly ? "Watch" : "Disposable", password: password)
-        if !watchOnly {
-            let signature = try await wallet.sign(message: "after switch")
-            try require(try await wallet.verify(message: "after switch", address: address, signature: signature),
-                        "Wrong wallet signing authority after switching the node")
-        }
+        try await wallet.openWallet(name: "Disposable", password: password)
         do {
             try await engine.switchTorNode(stale)
             throw CheckFailure(errorDescription: "Choice survived closing and reopening the wallet")
         } catch EngineError.route { }
-        try await checkEndpoint(choice.node)
     }
 }

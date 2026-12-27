@@ -6,15 +6,12 @@ import LocalAuthentication
 enum Screen { case welcome, create, recover, backup, wallet }
 
 enum Page: String, CaseIterable {
-    case overview = "Overview", send = "Send", receive = "Receive"
-    case coins = "Outputs", tools = "Proofs", settings = "Settings"
+    case overview = "Overview", send = "Send", receive = "Receive", settings = "Settings"
     var symbol: String {
         switch self {
         case .overview: return "rectangle.grid.2x2"
         case .send: return "arrow.up.right"
         case .receive: return "arrow.down.left"
-        case .coins: return "square.stack.3d.up"
-        case .tools: return "signature"
         case .settings: return "gearshape"
         }
     }
@@ -23,7 +20,6 @@ enum Page: String, CaseIterable {
 enum Enrollment {
     case new
     case words(String, String, UInt64?)
-    case keys(String, String, String, UInt64)
 }
 
 @MainActor final class WalletModel: ObservableObject {
@@ -56,14 +52,12 @@ enum Enrollment {
     @Published var accounts = [WalletAccount]()
     @Published var addresses = [WalletAddress]()
     @Published var transfers = [WalletTransfer]()
-    @Published var outputs = [WalletOutput]()
     @Published var balance: WalletBalance?
     @Published var height: UInt64 = 0 {
         didSet {
             if height > oldValue { lastAdvance = .now }
         }
     }
-    @Published var watchOnly = false
     @Published var sessionID = UUID()
     @Published var networkSheet = false
     @Published private(set) var credential: WalletKeychain.Kind?
@@ -100,13 +94,13 @@ enum Enrollment {
         // Start the alpha with test funds on a new Mac. Preserve existing mainnet wallets.
         if vault.names(.main).isEmpty { chain = .stage }
         name = vault.names(chain).first ?? ""
-        route = name.isEmpty ? .automaticTor : vault.preferredRoute(for: name, chain: chain)
+        route = .automaticTor
     }
 
     var names: [String] { vault.names(chain) }
     var showingDashboard: Bool { screen == .wallet }
     var selectedAccount: WalletAccount? { accounts.first { $0.id == account } }
-    var canSpend: Bool { showingDashboard && !watchOnly && !changingNode && route != .offline && lastScan != nil && !syncError }
+    var canSpend: Bool { showingDashboard && !changingNode && route != .offline && lastScan != nil && !syncError }
     var hasSession: Bool { backend != nil || shutdown != nil || context != nil || busy }
 
     func errorText(_ error: Error) -> String {
@@ -191,7 +185,6 @@ enum Enrollment {
         } else {
             if case .tor(let node) = route { manualOnion = node }
             route = .offline
-            rememberAutomaticTor(false)
         }
     }
 
@@ -199,13 +192,7 @@ enum Enrollment {
         guard !busy, screen == .welcome, name != wallet else { return }
         name = wallet
         manualOnion = nil
-        route = vault.preferredRoute(for: wallet, chain: chain)
-    }
-
-    private func rememberAutomaticTor(_ enabled: Bool) {
-        guard !name.isEmpty else { return }
-        do { try vault.rememberAutomaticTor(enabled, for: name, chain: chain) }
-        catch { failure = "Couldn’t save your connection choice. Check the selected connection next time you open this wallet." }
+        route = .automaticTor
     }
 
     func applyConnection(chain nextChain: Chain, route nextRoute: Route) {
@@ -219,7 +206,6 @@ enum Enrollment {
         chain = nextChain
         route = nextRoute
         if !names.contains(name) { name = names.first ?? "" }
-        if nextRoute != .automaticTor { rememberAutomaticTor(false) }
     }
 
     /// The current node keeps scanning during the comparison. Only the
@@ -251,16 +237,12 @@ enum Enrollment {
                 sessionID = UUID()
                 syncing = false
                 lastScan = nil
-                outputs = []
                 try await backend.switchTorNode(choice)
                 try Task.checkCancellation()
                 guard self.rpc === rpc, screen == .wallet else { return }
                 connectedOnion = choice.node
                 initialNodeHeight = choice.height
-                if route != .automaticTor {
-                    route = .automaticTor
-                    rememberAutomaticTor(true)
-                }
+                if route != .automaticTor { route = .automaticTor }
                 syncError = false
                 scanProgress = ScanProgress()
                 scanProgress.observe(scanned: height, head: choice.height)
@@ -304,7 +286,6 @@ enum Enrollment {
                 try Task.checkCancellation()
                 if enrollment == nil { progress = "Unlocking…" }
                 rpc = client
-                var isView = false
                 switch enrollment {
                 case .none:
                     try await client.openWallet(name: wallet, password: password)
@@ -320,14 +301,9 @@ enum Enrollment {
                     }
                     try await client.restoreWallet(name: wallet, password: password, seed: mnemonic,
                                                    height: restore, offset: offset)
-                case .keys(let address, let view, let spend, let height):
-                    try await client.restoreKeys(name: wallet, password: password, address: address,
-                                                 viewKey: view, spendKey: spend, height: height)
-                    isView = spend.isEmpty
                 }
                 try Task.checkCancellation()
                 if let enrollment {
-                    try await client.setViewOnly(isView)
                     try await client.store()
                     var words: String?
                     if case .new = enrollment { words = try await client.seed() }
@@ -359,9 +335,6 @@ enum Enrollment {
                         return
                     }
                 } else {
-                    let importedWatch = try await client.isViewOnly()
-                    try Task.checkCancellation()
-                    watchOnly = importedWatch ?? true
                     name = wallet
                     connectedOnion = chosen
                     initialNodeHeight = initialHeight
@@ -377,7 +350,6 @@ enum Enrollment {
                             failure = "Wallet unlocked, but the password couldn’t be saved to Keychain. Keep your wallet password."
                         }
                     }
-                    rememberAutomaticTor(active == .automaticTor)
                     hidden = concealOnOpen
                     screen = .wallet
                     startTimer()
@@ -458,7 +430,6 @@ enum Enrollment {
         syncError = false
         syncing = false
         addresses = []
-        outputs = []
         networkSheet = false
         page = .overview
     }
@@ -480,9 +451,8 @@ enum Enrollment {
         height = 0
         scanProgress = ScanProgress()
         credential = nil
-        watchOnly = false
         screen = .welcome
-        if !names.contains(name) { name = names.first ?? ""; route = .offline }
+        if !names.contains(name) { name = names.first ?? ""; route = .automaticTor }
         guard let engine else { busy = false; return }
         busy = true
         shutdown = Task {
@@ -564,7 +534,7 @@ enum Enrollment {
             let received = Set(list.map(\.id))
             list += addresses.filter { !received.contains($0.id) }
         }
-        if account != id { outputs = []; page = .overview }
+        if account != id { page = .overview }
         account = id
         accounts = summary
         balance = total

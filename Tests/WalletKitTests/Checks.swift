@@ -8,8 +8,6 @@ import WalletKit
             umask(0o077)
             try policies()
             print("OK   Endpoint restrictions, wallet paths and restore checkpoints")
-            try syncPreferences()
-            print("OK   Per-wallet automatic Tor preference and offline defaults")
             try ScanProgressTests.run()
             print("OK   Scan estimates, rollbacks and stale progress")
             try await PolicyTests.run()
@@ -21,7 +19,7 @@ import WalletKit
             try await TorNodeSelectionTests.run()
             print("OK   Concurrent onion comparison, repeat latency, sample limit, tip outliers and cancellation")
             try await TorSwitchTests.run()
-            print("OK   Monero switches onions on one SOCKS listener and retains the node through full and watch unlock")
+            print("OK   Monero switches onions on one SOCKS listener and invalidates stale choices on reopen")
             try await RPCTests.run()
             print("OK   Wallet operations")
             if CommandLine.arguments.contains("--regtest") {
@@ -53,54 +51,6 @@ import WalletKit
             try require(!Vault.validName(bad), "Invalid wallet name accepted")
         }
         try require(Vault.validName("Savings 01"), "Valid name refused")
-    }
-
-    static func syncPreferences() throws {
-        let files = FileManager.default
-        let base = URL(fileURLWithPath: files.currentDirectoryPath)
-        let vault = Vault(root: base.appendingPathComponent(".build/preferences-\(UUID())"))
-        defer { try? files.removeItem(at: vault.root) }
-        let preferences = vault.root.appendingPathComponent(".sync")
-        let name = "Test Savings"
-        let keys = vault.folder(.main).appendingPathComponent(name + ".keys")
-        let fixture = Data("test fixture".utf8)
-        for chain in Chain.allCases {
-            try files.createDirectory(at: vault.folder(chain), withIntermediateDirectories: true)
-            try fixture.write(to: vault.folder(chain).appendingPathComponent(name + ".keys"))
-        }
-        try fixture.write(to: vault.folder(.main).appendingPathComponent("Other.keys"))
-        try vault.rememberAutomaticTor(false, for: name, chain: .main)
-        try require(vault.preferredRoute(for: name, chain: .main) == .offline &&
-                    !files.fileExists(atPath: preferences.path), "Offline default wrote a preference")
-
-        try vault.rememberAutomaticTor(true, for: name, chain: .main)
-        let reopened = Vault(root: vault.root)
-        try require(reopened.preferredRoute(for: name, chain: .main) == .automaticTor &&
-                    reopened.preferredRoute(for: name, chain: .stage) == .offline &&
-                    reopened.preferredRoute(for: "Other", chain: .main) == .offline,
-                    "Tor preference not isolated by wallet and network")
-        let entries = try files.contentsOfDirectory(at: preferences, includingPropertiesForKeys: nil)
-        guard entries.count == 1, let marker = entries.first else { throw EngineError.files }
-        let data = try Data(contentsOf: marker)
-        try require(!marker.lastPathComponent.contains(name) && data.count == 32 &&
-                    data.range(of: Data(name.utf8)) == nil, "Unexpected preference metadata")
-        try Data(repeating: 0, count: data.count).write(to: marker)
-        try require(vault.preferredRoute(for: name, chain: .main) == .offline, "Corrupt preference accepted")
-
-        try vault.rememberAutomaticTor(true, for: name, chain: .main)
-        try fixture.write(to: keys, options: .atomic)
-        try require(vault.preferredRoute(for: name, chain: .main) == .offline, "Replacement inherited Tor")
-        try vault.rememberAutomaticTor(true, for: name, chain: .main)
-        let handle = try FileHandle(forWritingTo: keys)
-        try handle.truncate(atOffset: 1)
-        try handle.close()
-        try require(vault.preferredRoute(for: name, chain: .main) == .offline, "Modified file inherited Tor")
-        try vault.rememberAutomaticTor(true, for: name, chain: .main)
-        try files.removeItem(at: keys)
-        try require(vault.preferredRoute(for: name, chain: .main) == .offline, "Missing keys allowed Tor")
-        try vault.rememberAutomaticTor(false, for: name, chain: .main)
-        try vault.rememberAutomaticTor(false, for: name, chain: .main)
-        try require(!files.fileExists(atPath: marker.path), "Tor preference survived clearing")
     }
 
     static func onion() async throws {

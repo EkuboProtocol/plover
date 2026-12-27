@@ -45,9 +45,9 @@ struct Preferences: View {
                         editingPassword = true
                     }
                 }
-                if !wallet.watchOnly { secretRow(.phrase) }
+                secretRow(.phrase)
                 secretRow(.view)
-                if !wallet.watchOnly { secretRow(.spend) }
+                secretRow(.spend)
             } header: {
                 Text("Wallet security")
             } footer: {
@@ -66,7 +66,7 @@ struct Preferences: View {
             } header: {
                 Text("Privacy")
             } footer: {
-                if wallet.idleMinutes == 0 && !wallet.watchOnly {
+                if wallet.idleMinutes == 0 {
                     Text("Anyone using this wallet can sign payments until you lock your Mac or press ⌘L.")
                 }
             }
@@ -127,10 +127,9 @@ struct Preferences: View {
                     try Task.checkCancellation()
                     let value: String
                     switch kind {
-                    case .phrase where !wallet.watchOnly: value = try await rpc.seed()
+                    case .phrase: value = try await rpc.seed()
                     case .view: value = try await rpc.viewKey()
-                    case .spend where !wallet.watchOnly: value = try await rpc.spendKey()
-                    default: return
+                    case .spend: value = try await rpc.spendKey()
                     }
                     try Task.checkCancellation()
                     guard NSApp.isActive, wallet.screen == .wallet, wallet.page == .settings, wallet.rpc === rpc else { return }

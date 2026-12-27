@@ -80,7 +80,7 @@ import WalletKit
         try await idle()
         print("Offline unlock including process launch, TLS and first account read took \(first.duration(to: clock.now))")
         let receiving = wallet.addresses.filter(\.isUnassigned)
-        guard wallet.screen == .wallet, !wallet.watchOnly, let primary = wallet.addresses.first(where: { $0.id == 0 })?.address,
+        guard wallet.screen == .wallet, let primary = wallet.addresses.first(where: { $0.id == 0 })?.address,
               wallet.addresses.count == 11, receiving.count == 10,
               Set(receiving.map(\.id)) == Set(UInt32(1)...10),
               Set(wallet.addresses.map(\.address)).count == 11 else { throw EngineError.files }
@@ -150,14 +150,14 @@ import WalletKit
         guard beforeLock == .wallet, wallet.sessionID != unlocked,
               wallet.screen == .welcome, wallet.rpc == nil, !wallet.hasSession,
               wallet.balance == nil, wallet.accounts.isEmpty, wallet.addresses.isEmpty,
-              wallet.transfers.isEmpty, wallet.outputs.isEmpty else { throw EngineError.engine }
+              wallet.transfers.isEmpty else { throw EngineError.engine }
         print("OK   Inactivity timer locks and closes the wallet")
         wallet.route = .offline
         wallet.open("Restored", password: password, enrollment: .words(seed, "", nil))
         try await idle()
         wallet.open("Restored", password: password)
         try await idle()
-        guard wallet.addresses.first(where: { $0.id == 0 })?.address == primary, !wallet.watchOnly,
+        guard wallet.addresses.first(where: { $0.id == 0 })?.address == primary,
               wallet.addresses.filter(\.isUnassigned).map(\.address) == receiving.map(\.address) else {
             throw EngineError.files
         }
@@ -165,13 +165,13 @@ import WalletKit
         let files = try FileManager.default.contentsOfDirectory(atPath: wallet.vault.folder(.stage).path)
         guard !files.contains(where: { $0.hasSuffix(".address.txt") }) else { throw EngineError.files }
         let next = WalletModel(storage: wallet.vault.root, runtime: wallet.binaries)
-        guard next.chain == .stage, next.route == .offline, next.names.count == 2 else { throw EngineError.files }
+        guard next.chain == .stage, next.route == .automaticTor, next.names.count == 2 else { throw EngineError.files }
         func restore(_ name: String, _ words: String, offset: String = "") async throws -> (address: String, backup: String) {
             wallet.open(name, password: password, enrollment: .words(words, offset, nil))
             try await idle()
             wallet.open(name, password: password)
             try await idle()
-            guard wallet.screen == .wallet, !wallet.watchOnly, let client = wallet.rpc,
+            guard wallet.screen == .wallet, let client = wallet.rpc,
                   let address = wallet.addresses.first(where: { $0.id == 0 })?.address else {
                 throw EngineError.files
             }
@@ -213,8 +213,6 @@ import WalletKit
                 throw EngineError.route
             }
             print("Opened wallet with Tor in \(start.duration(to: clock.now))")
-            let expected: Route = automatic ? .automaticTor : .offline
-            guard wallet.vault.preferredRoute(for: "Ephemeral", chain: .main) == expected else { throw EngineError.route }
             let current = wallet.sessionID
             wallet.handleIdle(seconds: 3600)
             for page in Page.allCases {
@@ -247,15 +245,6 @@ import WalletKit
                 print("OK   Switched nodes and rechecked block \(wallet.height) without another login")
             }
             await wallet.quit()
-            if automatic && !CommandLine.arguments.contains("--switch-node") {
-                let reopened = WalletModel(storage: wallet.vault.root, runtime: wallet.binaries)
-                guard reopened.route == .automaticTor, reopened.name == "Ephemeral", !reopened.hasSession else {
-                    throw EngineError.route
-                }
-                reopened.toggleTor(false)
-                guard wallet.vault.preferredRoute(for: "Ephemeral", chain: .main) == .offline else { throw EngineError.route }
-                print("OK   Wallet remembered automatic Tor across relaunch and cleared it on Offline")
-            }
         }
         if CommandLine.arguments.contains("--tor") || CommandLine.arguments.contains("--stage-tor") {
             let chain: Chain = CommandLine.arguments.contains("--stage-tor") ? .stage : .main

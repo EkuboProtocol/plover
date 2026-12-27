@@ -101,7 +101,7 @@ If all checks pass, reopen the verified DMG and drag Plover to Applications. If 
 Create a disposable Stagenet wallet offline. Choose **Tor → Automatic** before opening it. Plover compares up to three random onion nodes in parallel and times a repeat status request to estimate latency. Each candidate can see the timing of its requests. Probes carry no wallet details. Only the selected node receives wallet sync requests. A quick status reply does not guarantee a fast scan.
 
 1. In **Settings**, note the onion address and choose **Switch node**. A successful switch should show a different onion without closing the wallet or asking for another password. The change may wait for a block download. If no candidate qualifies, the existing node should remain selected.
-2. Close and reopen Plover. Automatic Tor should still be selected for the same wallet. The app should wait for you to open the wallet before connecting.
+2. Close and reopen Plover. The app should wait for you to open the wallet before connecting.
 3. Use **Manual** to select a specific onion without comparison requests. Plover does not silently switch nodes. To compare alternatives, explicitly select **Automatic** in the connection settings.
 
 See the [selection algorithm and privacy limits](../SECURITY.md#choosing-a-tor-node).

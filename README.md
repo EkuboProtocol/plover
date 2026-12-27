@@ -17,13 +17,13 @@ Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the
 
 1. A new installation starts on **Stagenet**, which has no monetary value. Check the network shown at the top right before creating or restoring a wallet. The network menu offers **Offline** or **Tor**.
 2. Create or restore a wallet offline. By default, Plover saves a random wallet password in this Mac’s Keychain. Unlock with Mac authentication. You can choose your own password during setup. Wallet names appear in local filenames.
-3. **Keep an offline backup.** For a new wallet, write down the 25 words in order and verify the requested words. For a restored wallet, keep the original phrase and any seed offset or the original keys.
+3. **Keep an offline backup.** For a new wallet, write down the 25 words in order and verify the requested words. For a restored wallet, keep the original phrase and any seed offset.
 4. Choose **Sync over Tor** and unlock. **Offline** shows saved balances. After sync, choose a different subaddress for each payer in **Receive**. Copying leaves labels unchanged. **All** includes primary and used addresses.
 5. In **Send**, check each recipient, amount and fee before **Confirm and send**. An interrupted payment may have reached the network. Check its status before retrying.
 
 ### One unlock
 
-Opening a full wallet enables viewing and signing together. You can open every page, including Settings, during a long scan. Sending still needs a successful sync. Imported watch-only wallets have no spend key.
+Opening a full wallet enables viewing and signing together. You can open every page, including Settings, during a long scan. Sending still needs a successful sync.
 
 **Anyone using an unlocked full wallet can approve payments.** Sending requires review and confirmation without another password prompt. This applies even if you previously chose to authenticate every payment.
 
@@ -43,11 +43,10 @@ Press **⇧⌘H** to conceal amounts, **⌘R** to refresh, **⌘1** through **�
 
 | Area | Included |
 | --- | --- |
-| Recovery | 24- or 25-word Monero mnemonics, unencrypted 16-word Feather Polyseed, optional seed offset, primary address with private keys, and view-only wallets |
+| Recovery | 24- or 25-word Monero mnemonics, unencrypted 16-word Feather Polyseed and optional seed offset |
 | Accounts | Multiple accounts, receiving subaddresses, local labels and transaction notes |
 | Payments | Monero URIs, QR camera or local image input, multiple destinations, fee tiers, fee subtraction, source subaddress selection, transaction review and confirmation |
 | Activity | Search, direction filters, confirmations, transaction IDs, local transaction notes, local CSV export and blockchain rescan |
-| Tools | Output management, proofs and message verification |
 | Privacy | No analytics, price feeds, update requests, public DNS aliases, direct remote node or local node mode. Locking with macOS and optional inactivity timers |
 
 Plover no longer includes Contacts. Existing address book entries stay in the wallet files.
@@ -105,7 +104,7 @@ scripts/prepare-monero.sh --test-daemon
 swift run WalletChecks --regtest
 ```
 
-The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, output freezing, receipts, change and proofs. The test daemon is never bundled.
+The regtest uses a dedicated offline fake chain, generated test funds and a test-only wrapper for its different fork schedule. It covers fee review, duplicate relay rejection, receipts and change. The test daemon is never bundled.
 
 The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet onion node using a fresh disposable wallet and the signed helpers. It never broadcasts a payment. Use `--onion-restore` to exercise offline recovery and subsequent online scanning through a second catalog onion using a disposable seed. This test starts at a fixed recent checkpoint and can get slower over time. Use `--automatic-tor` to test automatic selection on a disposable mainnet restore and add `--switch-node` to test switching in the same session. Use `--stage-tor` to check Stagenet with a new disposable wallet. Pass `--preview` to render the interface from disposable stagenet data in `.build`. The preview images may include test addresses.
 
@@ -113,7 +112,7 @@ The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet 
 
 [Blood](https://github.com/anomalyco/blood) 0.0.23 compiles the catalog generator. To regenerate the checked-in Swift data, use `scripts/update-catalog.sh` with Blood on PATH. The script checks the pinned [Feather revision](https://github.com/feather-wallet/feather/tree/91e7a9a1aa85ff82a9ac1ac7b12501c3e116779d), filters the snapshot to onion nodes, and reduces the restore-height tables to conservative checkpoints. Normal wallet operation does not run Blood or fetch lists from GitHub.
 
-* [Swift wallet engine and transport](Sources/WalletKit) implement a limited interface to [Monero wallet RPC](https://docs.getmonero.org/rpc-library/wallet-rpc/).
+* [Swift wallet engine and transport](Sources/WalletKit) implement a limited interface to [Monero wallet RPC](https://docs.getmonero.org/rpc-library/wallet-rpc/) in four consolidated files (`Backend.swift`, `WalletRPC.swift`, `Snapshot.swift`, `ScanProgress.swift`).
 * [SwiftUI application](Sources/Plover) owns presentation, session state and user confirmation.
 * [Seed bridge](Sources/SeedBridge) wraps the Polyseed revision used by Feather with system normalization and CommonCrypto.
 * [Third-party notices](ThirdParty) identify the upstream source releases, licenses and verification material. Build scripts pin both hashes and signing keys. Verify the fingerprints independently before trusting a checkout.

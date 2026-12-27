@@ -38,8 +38,6 @@ enum RPCTests {
         let replacement = "x"
         let name = "Offline test"
         try await rpc.createWallet(name: name, password: pin)
-        try require(try await rpc.isViewOnly() == nil, "New wallet should have no view-only marker")
-        try await rpc.setViewOnly(false)
         try require(vault.names(.stage) == [name] && vault.names(.main).isEmpty, "Network wallet separation")
         let seed = try await rpc.seed()
         let view = try await rpc.viewKey()
@@ -54,7 +52,6 @@ enum RPCTests {
         try require(try await rpc.validateAddress(address), "Primary address validation")
         try require(try await !rpc.validateAddress("example.invalid"), "Alias rejection")
         try require(try await rpc.transfers(account: 0).isEmpty, "Empty history")
-        try require(try await rpc.outputs(account: 0).isEmpty, "Empty outputs")
         // Simulate an older Plover wallet with a single receiving address.
         let first = try await rpc.createAddress(account: 0, label: "")
         let receiving = try await rpc.receivingAddresses(account: 0)
@@ -73,11 +70,6 @@ enum RPCTests {
                     && extra.filter(\.isUnassigned).count == 10
                     && Set(extra.map(\.address)).isDisjoint(with: receiving.map(\.address)),
                     "Label reservation and account isolation")
-
-        let message = "A signed message\nwith punctuation & spaces."
-        let signature = try await rpc.sign(message: message, account: account, index: sub.id)
-        try require(try await rpc.verify(message: message, address: sub.address, signature: signature), "Message verification")
-        try require(try await !rpc.verify(message: "different", address: sub.address, signature: signature), "Changed message")
 
         let amount: UInt64 = 9_007_199_254_740_993
         let invoice = try await rpc.makeURI(address: sub.address, amount: amount, description: "Coffee & cake")
@@ -106,7 +98,6 @@ enum RPCTests {
             throw CheckFailure(errorDescription: "Old password was accepted")
         } catch WalletRPCError.server(-22) { }
         try await rpc.openWallet(name: name, password: replacement)
-        try require(try await rpc.isViewOnly() == false, "Full wallet marker persistence")
         try require(try await rpc.accounts().last?.label == "Renamed", "Account label persistence")
         try require(try await rpc.addresses(account: account) == extra, "Receiving address persistence")
         try await rpc.closeWallet()
@@ -118,35 +109,5 @@ enum RPCTests {
         try await rpc.restoreWallet(name: "Classic", password: replacement, seed: withoutChecksum, height: 1)
         try require(try await rpc.accounts().first?.baseAddress == address, "24-word recovery")
         try await rpc.closeWallet()
-        try await rpc.restoreKeys(name: "Keys", password: pin, address: address, viewKey: view, spendKey: spend, height: 1)
-        try require(try await rpc.accounts().first?.baseAddress == address, "Key recovery")
-        try await rpc.closeWallet()
-        try await rpc.restoreKeys(name: "Watch", password: pin, address: address, viewKey: view, height: 1)
-        try require(try await rpc.accounts().first?.baseAddress == address, "Watch wallet recovery")
-        try await rpc.setViewOnly(true)
-        try await rpc.store()
-        try await rpc.closeWallet()
-        try await rpc.openWallet(name: "Watch", password: pin)
-        try require(try await rpc.isViewOnly() == true, "View-only marker persistence")
-        do {
-            _ = try await rpc.spendKey()
-            throw CheckFailure(errorDescription: "Watch wallet returned a spend key")
-        } catch WalletRPCError.server(-29) { }
-        try await rpc.closeWallet()
-
-        // Swap two valid but distinct keys from this disposable test wallet.
-        // Some RPC versions only detect the mismatch when reopening the file.
-        for (label, recipient, viewKey, spendKey) in [
-            ("Subaddress", sub.address, view, ""),
-            ("Wrong view", address, spend, ""),
-            ("Wrong spend", address, view, view)
-        ] {
-            do {
-                try await rpc.restoreKeys(name: label, password: pin, address: recipient,
-                                          viewKey: viewKey, spendKey: spendKey, height: 1)
-                throw CheckFailure(errorDescription: "Invalid key restoration was accepted")
-            } catch WalletRPCError.keyMismatch { }
-        }
-        try require(!vault.names(.stage).contains("Subaddress"), "Subaddress created a wallet file")
     }
 }

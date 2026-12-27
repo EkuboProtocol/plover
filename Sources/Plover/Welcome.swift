@@ -263,12 +263,8 @@ struct Setup: View {
     @ViewState private var password = ""
     @ViewState private var confirm = ""
     @ViewState private var customPassword = false
-    @ViewState private var keys = false
     @ViewState private var phrase = ""
     @ViewState private var offset = ""
-    @ViewState private var address = ""
-    @ViewState private var view = ""
-    @ViewState private var spend = ""
     @ViewState private var height = ""
     @ViewState private var byDate = false
     @ViewState private var date = Date()
@@ -278,11 +274,7 @@ struct Setup: View {
         if name.isEmpty { return "Enter a wallet name." }
         if !Vault.validName(name) { return EngineError.invalidName.localizedDescription }
         if recovering {
-            if keys {
-                if address.trimmed.isEmpty { return "Enter your primary address." }
-                if view.count != 64 { return "Enter the 64-character private view key." }
-                if !spend.isEmpty && spend.count != 64 { return "Enter a 64-character spend key or leave it blank." }
-            } else if !RecoveryFormat.accepts(wordCount: words.count) {
+            if !RecoveryFormat.accepts(wordCount: words.count) {
                 return "Enter 16 Polyseed words or 24 or 25 Monero words."
             }
             if !byDate && !height.isEmpty && UInt64(height) == nil {
@@ -318,7 +310,7 @@ struct Setup: View {
                             SecureField("New wallet password", text: $password).entry()
                             SecureField("Confirm password", text: $confirm).entry()
                         } else {
-                            Text("Use Touch ID or your Mac password. Keep your \(keys ? "original keys" : "recovery phrase") safe in case you lose access to this Mac.")
+                            Text("Use Touch ID or your Mac password. Keep your recovery phrase safe in case you lose access to this Mac.")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }.padding(.vertical, 6).padding(.horizontal, 1)
@@ -335,11 +327,10 @@ struct Setup: View {
                         var enrollment: Enrollment = .new
                         if recovering {
                             let h = byDate ? wallet.chain.restoreHeight(on: date) : UInt64(height)
-                            enrollment = keys ? .keys(address.trimmed, view, spend, h ?? 0)
-                                : .words(words.joined(separator: " "), offset, h)
+                            enrollment = .words(words.joined(separator: " "), offset, h)
                         }
                         wallet.open(name, password: customPassword ? password : nil, enrollment: enrollment)
-                        password = ""; confirm = ""; phrase = ""; offset = ""; view = ""; spend = ""
+                        password = ""; confirm = ""; phrase = ""; offset = ""
                     }.buttonStyle(ActionStyle()).disabled(issue != nil || wallet.busy)
                         .keyboardShortcut(.defaultAction)
                 }
@@ -350,21 +341,11 @@ struct Setup: View {
     }
 
     @ViewBuilder var recoveryFields: some View {
-        Picker("Restore using", selection: $keys) {
-            Text("Recovery phrase").tag(false)
-            Text("Keys or view-only").tag(true)
-        }.pickerStyle(.segmented).labelsHidden()
-        if keys {
-            TextField("Primary address", text: $address).entry()
-            SecureField("Private view key", text: $view).entry()
-            SecureField("Private spend key · leave blank for view-only", text: $spend).entry()
-        } else {
-            Field("16-word Polyseed or 24/25-word Monero phrase · \(words.count) entered") {
-                SecureField("Recovery phrase", text: $phrase).entry()
-                SecureField("Seed offset, if originally used", text: $offset).entry()
-                if !offset.isEmpty {
-                    Text("A different offset opens a different wallet. Verify the address.").foregroundStyle(.orange)
-                }
+        Field("16-word Polyseed or 24/25-word Monero phrase · \(words.count) entered") {
+            SecureField("Recovery phrase", text: $phrase).entry()
+            SecureField("Seed offset, if originally used", text: $offset).entry()
+            if !offset.isEmpty {
+                Text("A different offset opens a different wallet. Verify the address.").foregroundStyle(.orange)
             }
         }
         HStack {
@@ -375,7 +356,7 @@ struct Setup: View {
             if byDate {
                 DatePicker("Restore date", selection: $date, in: ...Date(), displayedComponents: .date).labelsHidden()
             } else {
-                TextField(!keys && words.count == 16 ? "Automatic from seed" : "0 · entire chain", text: $height).entry()
+                TextField(words.count == 16 ? "Automatic from seed" : "0 · entire chain", text: $height).entry()
             }
         }
         Text("Choose a point before your first payment. A later start may hide funds.").font(.caption).foregroundStyle(.secondary)

@@ -67,14 +67,6 @@ enum Regtest {
         try require(client.reportedNodeHeight == 91 && offline.reportedNodeHeight == nil,
                     "The scan did not report the fake chain’s node height.")
         print("OK   Existing block response exposed height 91, offline wallet has no node head")
-        let coins = try await client.outputs(account: 0)
-        guard let coin = coins.first(where: { $0.unlocked && !$0.spent }) else {
-            throw CheckFailure(errorDescription: "Expected an unlocked output.")
-        }
-        try await client.setFrozen(true, keyImage: coin.keyImage)
-        let frozen = try await client.outputs(account: 0)
-        try require(frozen.contains { $0.keyImage == coin.keyImage && $0.frozen }, "Output did not freeze.")
-        try await client.setFrozen(false, keyImage: coin.keyImage)
 
         let payment = WalletDestination(address: invoice.address, amount: XMR.scale + 1)
         let preview = try await client.prepareTransfer(account: 0, destinations: [payment], subtractFee: true)
@@ -97,8 +89,6 @@ enum Regtest {
             $0.txid == id && $0.note == "Regtest" && $0.fee == draft.fee &&
             $0.type == "out" && $0.confirmations >= 10
         }, "Confirmed payment not found in history.")
-        let proof = try await client.getTxProof(txid: id, address: invoice.address, message: "Receipt")
-        let spend = try await client.getSpendProof(txid: id)
         try await client.closeWallet()
 
         try await client.openWallet(name: "Recipient", password: password)
@@ -108,10 +98,6 @@ enum Regtest {
         let details = try await client.transfer(txid: id, account: 0)
         try require(details.contains { $0.addressIndex == invoice.addressIndex && $0.amount == payment.amount },
                     "Incorrect destination subaddress.")
-        let result = try await client.checkTxProof(txid: id, address: invoice.address,
-                                                   message: "Receipt", signature: proof)
-        try require(result.good && result.received == payment.amount && !result.inPool, "Invalid payment proof.")
-        try require(try await client.checkSpendProof(txid: id, signature: spend), "Invalid spend proof.")
         try await client.closeWallet()
     }
 }
