@@ -1,10 +1,10 @@
 # Plover on GitHub Pages
 
-The static site in [docs](./) is staged for **v0.1.5**. Keep the repository private and Pages disabled until publication is approved. The page uses two local SVGs and a stylesheet. It has no JavaScript, forms, cookies set by Plover or third-party assets. GitHub will receive normal web requests from visitors once the site is published. The wallet never loads the site.
+The static site in [docs](./) is staged for **v0.1.6**. Keep the repository private and Pages disabled until publication is approved. The page uses two local SVGs and a stylesheet. It has no JavaScript, forms, cookies set by Plover or third-party assets. GitHub will receive normal web requests from visitors once the site is published. The wallet never loads the site.
 
 ## Preview
 
-From the project root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [the local site](http://127.0.0.1:8000/). Check the narrow and wide layouts, Stagenet warning, version, system requirements, [Tor node selection](VERIFY.md#check-tor-node-selection) and [idle and lock behavior](VERIFY.md#test-the-lock-behavior). The download, source and verification links target the released tag. Visitors cannot use them while the repository is private or the tag is unpublished.
+From the project root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [the local site](http://127.0.0.1:8000/). Check the narrow and wide layouts, Stagenet warning, version, system requirements, [Tor node selection](VERIFY.md#check-tor-node-selection) and [locked sync and idle sleep](VERIFY.md#test-the-lock-behavior). The download, source and verification links target the release tag. Visitors cannot use them while the repository is private or the release is a draft.
 
 ## Publish after approval
 

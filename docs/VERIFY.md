@@ -1,16 +1,17 @@
-# Verify Plover 0.1.5 alpha
+# Verify Plover 0.1.6 alpha
 
 **Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
 
-This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.5](https://github.com/moodysalem/plover/blob/v0.1.5/docs/VERIFY.md), [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
 
 ## Expected release
 
 | Item | Expected value |
 | --- | --- |
-| Disk image | `Plover-0.1.5-arm64.dmg` |
-| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.5) and the attached `SHA256SUMS` file |
+| Disk image | `Plover-0.1.6-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.6) and the attached `SHA256SUMS` file |
 | App identifier | `com.moodysalem.Plover` |
+| Bundle version | `7` |
 | Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
 | Apple Team ID | `25NDUU3KKC` |
 | Notarization | Apple ticket stapled to the final DMG |
@@ -28,7 +29,7 @@ Confirm the fingerprint and release digest with the maintainer through an indepe
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.5-arm64.dmg
+image=Plover-0.1.6-arm64.dmg
 shasum -a 256 "$image"
 cat SHA256SUMS
 hdiutil verify "$image"
@@ -46,7 +47,7 @@ The commands below mount the verified DMG read-only at a fresh path, check the a
 ```sh
 /bin/bash <<'VERIFY'
 set -euo pipefail
-image=Plover-0.1.5-arm64.dmg
+image=Plover-0.1.6-arm64.dmg
 expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 digest=$(shasum -a 256 "$image")
 [[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
@@ -79,7 +80,8 @@ mounted=1
 app="$volume/Plover.app"
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.5 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.6 ]]
+[[ "$(plutil -extract CFBundleVersion raw "$plist")" == 7 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
 verify_signer "$app"
 bin="$app/Contents/Resources/runtime/bin"
@@ -104,20 +106,23 @@ After a successful login with automatic Tor selection, close and reopen Plover. 
 
 ## Test the lock behavior
 
-Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node. In **Settings → Privacy**, the defaults are **Never** for inactivity locking, **Lock on minimize** off and **Keep syncing while locked** on.
+Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node. Keep Plover running and the laptop lid open. For a visible catch-up test, use a disposable wallet that has blocks left to scan.
 
-**View-only Overview stays visible.** With no inactivity timer, eligible online wallets switch to a live, view-only Overview after five idle minutes. For eligible Tor wallets at least 720 blocks below a known or estimated target, Plover enters this mode before the first batch of blocks. Spending requires unlocking again. Anyone looking at the screen can still see wallet information.
+1. Open **Settings → Background sync**. Both **Keep syncing while locked** and **Prevent idle sleep while catching up** default to on. In **Settings → Privacy**, the default inactivity timer is **Never** and **Lock on minimize** is off. Earlier preferences persist.
+2. From **Overview**, note the current height and remaining blocks. Press **⌘L** while blocks are downloading. Check that the wallet name, amounts, history and exact heights are hidden and the lock screen shows progress. You may briefly see **Wallet hidden** before **Wallet locked**. While Monero switches to view-only mode, its engine can still hold the spend key. Plover revokes ordinary wallet requests and waits up to 120 seconds for a busy refresh or three seconds otherwise. A failed switch closes the wallet.
+3. Lock macOS and let the display sleep. After allowing time for blocks to download, sign back in to the Mac. The wallet should still be locked. Look for progress or **Caught up with node**. Unlock Plover and compare the scanned height with the node’s report. A node can report an incorrect height.
+4. Repeat with **Start sync locked** at login. Also try locking macOS immediately after submitting the password during a normal online login. A successful login should finish with wallet details hidden in both cases. With Keychain, complete Mac authentication before locking the Mac.
+5. Try unlocking during a download. When **Cancel unlock** is available, select it or press **Esc**. The wallet should stay locked and continue scanning. A slow node can delay the return to full access.
+6. Press **⇧⌘L** or choose **Stop sync and close wallet**. The session should end. Offline wallets close on lock. Imported watch-only wallets also support locked scans. Reopen the wallet online after enabling background sync in Settings.
 
-**Locking hides wallet details.** Set an inactivity timer to lock even while scanning. Enable **Lock on minimize** if you want minimizing the window to lock it. Locking macOS, switching users, sleeping the Mac or pressing **⌘L** hides wallet details immediately.
+The idle sleep request uses additional battery power and ends when the local scan reaches the reported head, the wallet closes or ten minutes pass without a local height increase. Actual system sleep, closing the lid or a lost connection can interrupt scanning. The [automated check](../README.md#verification) uses `scripts/check-interface.sh --locked-catch-up` to exercise the app’s lock handler, inspect macOS power assertions and verify catch-up on an isolated test chain. It leaves the Mac itself unlocked.
 
-* To hide wallet details from the start, check **Start sync locked** on the login screen. Enter your password and click **Start sync** or choose **Start sync with Keychain**. This option is for full online wallets with **Keep syncing while locked** enabled.
-* On eligible wallets, the lock screen shows scan progress. Continued scanning uses the private view key, and the node can still observe traffic.
-* Try unlocking during a scan. Plover may wait for the current batch of blocks to finish. Scan progress stays visible while you wait. When **Cancel unlock** appears, select it or press **Esc** to keep the wallet locked and continue scanning.
-* **⇧⌘L** or **Stop sync and close wallet** ends the session and stops the scanner. Use this option before leaving the Mac if you want all scanning to stop.
+### Check view-only access and payment approval
 
-Offline spending wallets and spending wallets without background sync close after five idle minutes by default. If you enable background scanning in Settings, reopen the wallet online to prepare it.
+* With the default timer, leave the eligible online wallet idle for five minutes. Overview should stay visible in view-only mode. Long Tor restores can start there automatically. Open **Settings**. You should be able to see the connection, lock and sleep preferences without unlocking. **Unlock wallet controls** should ask for access. Press **⌘L** to hide the dashboard.
+* With full wallet access, check **Settings → Privacy → Payment approval**. The default **Allow recent Mac authentication** lets one explicit payment confirmation use a Keychain unlock within two minutes. A wallet password alone does not qualify. Choose **Mac authentication every time**, then select **Allow any recent wallet unlock** and cancel the Mac prompt. Check that the stricter choice remains in effect. Restore your preferred setting. Locking clears any remaining approval.
 
-See the [privacy model](../SECURITY.md) for the limits of local protection and network privacy.
+Read the [privacy model](../SECURITY.md#background-sync-and-locking) for the limits of local protection and network privacy.
 
 ## Review the source
 

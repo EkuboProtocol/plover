@@ -163,7 +163,7 @@ case "${1:-}" in
         python3 Tests/GuardianChecks.py
         python3 Tests/NodeInfoChecks.py
         scripts/check-keychain.sh
-        PLOVER_TEST_BUNDLE="$PWD/$app" scripts/check-interface.sh
+        PLOVER_TEST_BUNDLE="$PWD/$app" scripts/check-interface.sh --locked-catch-up --all
         ;;
     preflight) preflight ;;
     prepare)

@@ -118,6 +118,7 @@ private final class WalletGeneration: @unchecked Sendable {
     private let lock = NSLock()
     private var token = UUID()
     private var phase = Phase.unlocked
+    private var watchWallet: String?
     private var access = Cancellation()
 
     var id: UUID { lock.withLock { token } }
@@ -130,11 +131,13 @@ private final class WalletGeneration: @unchecked Sendable {
         token = UUID()
     }
 
-    func beginTransition(locking: Bool) throws -> Bool {
+    func beginTransition(locking: Bool, watchWallet: String?) throws -> Bool {
         try lock.withLock {
-            guard (locking && phase == .unlocked) || (!locking && (phase == .locked || phase == .viewing)) else {
+            guard (locking && phase == .unlocked) ||
+                    (!locking && (phase == .locked || phase == .viewing) && self.watchWallet == watchWallet) else {
                 throw WalletRPCError.backgroundLocked
             }
+            self.watchWallet = watchWallet
             let wasViewing = phase == .viewing
             revokeAccess()
             phase = locking ? .locking : .unlocking
@@ -143,7 +146,10 @@ private final class WalletGeneration: @unchecked Sendable {
     }
 
     func finishTransition(locked: Bool, allowViewing: Bool) {
-        lock.withLock { phase = locked ? (allowViewing ? .viewing : .locked) : .unlocked }
+        lock.withLock {
+            if !locked { watchWallet = nil }
+            phase = locked ? (allowViewing ? .viewing : .locked) : .unlocked
+        }
     }
 
     func hideBackgroundView() throws {
@@ -170,7 +176,13 @@ private final class WalletGeneration: @unchecked Sendable {
                 let scanner = ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"]
                 guard snapshot || scanner.contains(method) else { throw WalletRPCError.backgroundLocked }
             case .unlocking:
-                guard method == "stop_background_sync" else { throw WalletRPCError.backgroundLocked }
+                if let watchWallet {
+                    guard method == "open_wallet", params["filename"] as? String == watchWallet else {
+                        throw WalletRPCError.backgroundLocked
+                    }
+                } else {
+                    guard method == "stop_background_sync" else { throw WalletRPCError.backgroundLocked }
+                }
             }
             return access
         }
@@ -243,11 +255,11 @@ public final class WalletRPC: Sendable {
         try generation.hideBackgroundView()
     }
 
-    func transitionBackground(locking: Bool, allowViewing: Bool = false,
+    func transitionBackground(locking: Bool, allowViewing: Bool = false, watchWallet: String? = nil,
                               operation: () async throws -> Void) async throws {
         var wasViewing = false
         do {
-            wasViewing = try generation.beginTransition(locking: locking)
+            wasViewing = try generation.beginTransition(locking: locking, watchWallet: watchWallet)
             try await operation()
             try Task.checkCancellation()
             guard !session.cancelled else { throw CancellationError() }

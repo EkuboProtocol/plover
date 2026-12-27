@@ -22,19 +22,42 @@ extension WalletRPC {
     /// Success means wallet2 has forgotten the spend key. On failure, stop
     /// the backend, even if the request may still be finishing inside wallet2.
     /// Viewing permits provisional account balances and cached activity only.
-    public func startBackgroundSync(allowViewing: Bool = false) async throws {
-        try await transitionBackground(locking: true, allowViewing: allowViewing) {
-            // wallet-rpc serves one request at a time. Bound the wait even
-            // when a previous refresh is still occupying the transport queue.
+    public func startBackgroundSync(allowViewing: Bool = false, refreshing: Bool = false,
+                                    watchWallet: String? = nil) async throws {
+        if let watchWallet {
+            guard !allowViewing, Vault.validName(watchWallet) else { throw WalletRPCError.backgroundLocked }
+        }
+        try await transitionBackground(locking: true, allowViewing: allowViewing, watchWallet: watchWallet) {
+            // The app has revoked all previous requests. An in-flight
+            // foreground download can still hold wallet2's single RPC thread.
+            // Bound the handoff, including time spent waiting in our queue.
+            let deadline = refreshing ? 120 : 3
             try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask { try await self.perform("start_background_sync", timeout: 3) }
                 group.addTask {
-                    try await Task.sleep(for: .seconds(3))
+                    do {
+                        try await self.perform("start_background_sync", timeout: deadline)
+                        guard watchWallet == nil else { throw WalletRPCError.backgroundLocked }
+                    } catch WalletRPCError.server(-29) where watchWallet != nil {
+                        // Monero confirmed this import already has no spend
+                        // key. Restrict access to the same scanner operations.
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(deadline))
                     throw WalletRPCError.connection
                 }
                 defer { group.cancelAll() }
                 try await group.next()
             }
+        }
+    }
+
+    /// An imported view wallet has no stop_background_sync operation. Use
+    /// Monero's own file password check in the existing daemon connection.
+    public func resumeWatchWallet(name: String, password: String) async throws {
+        guard !password.isEmpty, !password.contains("\0") else { throw WalletRPCError.server(-22) }
+        try await transitionBackground(locking: false, watchWallet: name) {
+            try await openWallet(name: name, password: password)
         }
     }
 

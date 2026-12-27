@@ -15,6 +15,11 @@ import WalletKit
         let runtime = URL(fileURLWithPath: bundle, relativeTo: base).appendingPathComponent("Contents/Resources/runtime/bin")
         let wallet = WalletModel(storage: directory, runtime: runtime)
         do {
+            if CommandLine.arguments.contains("--locked-catch-up") {
+                try await LockedCatchUp.run(wallet)
+                try FileManager.default.removeItem(at: directory)
+                if !CommandLine.arguments.contains("--all") { return }
+            }
             try await exercise(wallet)
             await wallet.quit()
             try FileManager.default.removeItem(at: directory)
@@ -29,6 +34,7 @@ import WalletKit
 
     @MainActor static func exercise(_ wallet: WalletModel) async throws {
         let clock = ContinuousClock()
+        try checkApprovals()
         func idle() async throws {
             let deadline = clock.now + .seconds(30)
             while wallet.busy, clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
@@ -40,6 +46,7 @@ import WalletKit
         }
         guard wallet.chain == .stage, wallet.route == .automaticTor, wallet.idleMinutes == 0,
               wallet.idleInterval == 300, !wallet.lockOnMinimize, wallet.syncWhenLocked,
+              wallet.keepAwake, wallet.paymentApproval == .recentMac,
               WalletModel.longCatchUp(scanned: 1, target: 721),
               !WalletModel.longCatchUp(scanned: 10, target: 729),
               !WalletModel.longCatchUp(scanned: 11, target: 10),
@@ -122,6 +129,14 @@ import WalletKit
               wallet.pendingRecipient.isEmpty, wallet.addresses.isEmpty, wallet.outputs.isEmpty,
               wallet.contacts.isEmpty, wallet.page == .overview else { throw EngineError.engine }
         try await render(wallet, "viewing")
+        wallet.navigate(to: .settings)
+        guard wallet.page == .settings, wallet.accessPage == nil, wallet.rpc == nil,
+              wallet.sessionID == viewingID, !wallet.canSpend else { throw EngineError.engine }
+        try await render(wallet, "viewing-settings")
+        wallet.navigate(to: .sign)
+        guard wallet.page == .sign, wallet.accessPage == nil, wallet.rpc == nil else { throw EngineError.engine }
+        wallet.navigate(to: .overview)
+        print("OK   Settings and offline signing instructions opened without requesting spending access")
         wallet.navigate(to: .receive)
         wallet.handleIdle(seconds: 300)
         guard wallet.screen == .viewing, wallet.accessPage == nil, wallet.sessionID == viewingID else {
@@ -169,6 +184,51 @@ import WalletKit
         wallet.open("Daily", password: password, startLocked: true)
         guard wallet.screen == .welcome, !wallet.hasSession, wallet.failure != nil else { throw EngineError.route }
         wallet.failure = nil
+        // Screen lock during login must not cancel the connection or show
+        // the open wallet even briefly while the engine is starting.
+        do {
+            let delegate = AppDelegate()
+            delegate.wallet = wallet
+            wallet.route = .local(1)
+            wallet.open("Daily", password: password)
+            delegate.lockNow()
+            guard wallet.screen == .locked, wallet.busy, wallet.balance == nil else { throw EngineError.engine }
+            delegate.lockNow()
+            try await idle()
+            guard wallet.screen == .locked, wallet.rpc == nil, wallet.balance == nil,
+                  wallet.addresses.isEmpty, wallet.preventingIdleSleep else { throw EngineError.engine }
+            await wallet.quit()
+            guard !wallet.preventingIdleSleep else { throw EngineError.engine }
+            print("OK   Screen lock during login opened directly into a hidden scan")
+        }
+        // A stalled foreground pull used to shut down the wallet after 3s.
+        do {
+            let node = try SlowNode()
+            defer { node.stop() }
+            wallet.route = .local(node.port)
+            wallet.open("Daily", password: password)
+            try await idle()
+            guard let original = wallet.rpc else { throw EngineError.engine }
+            let until = clock.now + .seconds(20)
+            while !node.received && clock.now < until { try await Task.sleep(for: .milliseconds(50)) }
+            guard node.received, wallet.syncing else { throw EngineError.route }
+            wallet.lockForPrivacy()
+            try await Task.sleep(for: .seconds(4))
+            guard wallet.screen == .locked, wallet.hasSession, !wallet.canSpend, wallet.balance == nil,
+                  wallet.rpc == nil, wallet.preventingIdleSleep else { throw EngineError.engine }
+            do {
+                _ = try await original.accounts()
+                throw EngineError.engine
+            } catch WalletRPCError.backgroundLocked {}
+            node.release()
+            try await idle()
+            guard wallet.screen == .locked else { throw EngineError.engine }
+            wallet.resume(password: password)
+            try await idle()
+            guard wallet.screen == .wallet, original === wallet.rpc else { throw EngineError.engine }
+            await wallet.quit()
+            print("OK   Lock during foreground download hid details, refused reads and kept the engine")
+        }
         // Once the spend key has been dropped, hiding a visible Overview
         // must not wait on the network or replace the running engine.
         do {
@@ -277,6 +337,7 @@ import WalletKit
         print("OK   One-character password, confirmation, 16-word Polyseed and offset backup recovery")
         let automatic = CommandLine.arguments.contains("--automatic-tor")
         let startLocked = CommandLine.arguments.contains("--start-locked")
+        let macLock = CommandLine.arguments.contains("--mac-lock")
         if automatic || CommandLine.arguments.contains("--onion-restore") {
             // Exercise the actual UI model, including the offline-only restore
             // and re-open, against a second catalog node. Use a recent mainnet
@@ -302,6 +363,58 @@ import WalletKit
             print("Opened wallet with Tor in \(start.duration(to: clock.now))")
             let expected: Route = automatic ? .automaticTor : .offline
             guard wallet.vault.preferredRoute(for: "Ephemeral", chain: .main) == expected else { throw EngineError.route }
+            if macLock {
+                let delegate = AppDelegate()
+                delegate.wallet = wallet
+                let system = NotificationCenter(), distributed = NotificationCenter()
+                delegate.observeSessionLocks(system: system, distributed: distributed)
+                if wallet.screen == .viewing {
+                    wallet.navigate(to: .settings)
+                    try require(wallet.page == .settings && wallet.accessPage == nil, "Settings interrupted scanning")
+                }
+                distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+                try await idle()
+                let current = wallet.sessionID
+                let limit = clock.now + .seconds(540)
+                var reportedActivity = false
+                var logAfter = clock.now + .seconds(45)
+                while clock.now < limit {
+                    if clock.now > logAfter {
+                        print("Test scan advanced to height \(wallet.height), waiting on node: \(wallet.batchPending)")
+                        logAfter = clock.now + .seconds(45)
+                    }
+                    try require(wallet.screen == .locked && wallet.sessionID == current && wallet.hasSession &&
+                                wallet.rpc == nil && wallet.balance == nil && wallet.addresses.isEmpty &&
+                                wallet.transfers.isEmpty && !wallet.canSpend, "Lock did not preserve a private scan")
+                    if wallet.preventingIdleSleep && !reportedActivity {
+                        print("OK   Locked wallet catching up over Tor with idle sleep prevented")
+                        reportedActivity = true
+                        system.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+                    }
+                    if wallet.height > 3_836_470, wallet.height == wallet.scanProgress.head,
+                       !wallet.scanProgress.isEstimate, !wallet.preventingIdleSleep,
+                       !wallet.syncing, !wallet.syncError, wallet.lastScan != nil { break }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                try require(clock.now < limit && reportedActivity, "Locked restore did not reach a confirmed height")
+                withExtendedLifetime(delegate) {}
+                print("OK   Reached node height \(wallet.height) while locked and released idle sleep prevention")
+                try await render(wallet, "locked-at-tip")
+                let resumeAt = clock.now
+                wallet.resume(password: password)
+                try await idle()
+                try require(wallet.screen == .wallet && wallet.connectedOnion == selected && wallet.sessionID == current,
+                            "Unlock replaced the active session")
+                print("OK   Same-session unlock at tip took \(resumeAt.duration(to: clock.now))")
+                let until = clock.now + .seconds(120)
+                while !wallet.canSpend && !wallet.syncError && clock.now < until {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                try require(wallet.canSpend, "Did not finish validation after unlock")
+                print("OK   Explicit post-unlock refresh finished on the same onion")
+                await wallet.quit()
+                return
+            }
             if wallet.screen == .viewing {
                 let until = clock.now + .seconds(360)
                 while wallet.screen == .viewing && wallet.height <= 3_836_470 && clock.now < until {
@@ -428,6 +541,30 @@ import WalletKit
                 throw error
             }
         }
+    }
+
+    static func checkApprovals() throws {
+        let now = ContinuousClock.now
+        let session = UUID()
+        var approval = PaymentAuthorization()
+        for policy in [PaymentApproval.always, .recentMac, .recentUnlock] {
+            for mac in [true, false] {
+                approval.record(session: session, policy: policy, usedKeychain: mac, authenticatedAt: now)
+                let expected = policy == .recentUnlock || (policy == .recentMac && mac)
+                try require(approval.consume(for: session, policy: policy, at: now + .seconds(119)) == expected,
+                            "Incorrect approval policy")
+                try require(!approval.consume(for: session, policy: policy), "Reused an unlock twice")
+            }
+        }
+        for scenario in 0...3 {
+            approval.record(session: session, policy: .recentMac, usedKeychain: true, authenticatedAt: now)
+            if scenario == 3 { approval.clear() }
+            try require(!approval.consume(for: scenario == 0 ? UUID() : session,
+                                          policy: scenario == 1 ? .recentUnlock : .recentMac,
+                                          at: scenario == 2 ? now + .seconds(120) : now),
+                        "Stale, cancelled or mismatched payment approval")
+        }
+        print("OK   First payment, two-minute limit, policy, lock and session isolation")
     }
 
     @MainActor static func render(_ wallet: WalletModel, _ name: String) async throws {

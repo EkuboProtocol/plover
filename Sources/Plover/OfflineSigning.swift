@@ -48,7 +48,7 @@ struct SigningPage: View {
                         .font(.headline)
                     Text("Prepare a payment in a synced view wallet. Move the unsigned file to a Mac holding the matching spend key and open that wallet in Offline mode.")
                     Text("Check the address and fee there before signing. Return the signed file to the view wallet and verify its fingerprint to submit.")
-                    Button("Lock wallet") { wallet.lock() }
+                    Button("Close wallet") { wallet.lock() }
                 }
             }
         }
@@ -139,7 +139,8 @@ struct SigningPage: View {
                     Spacer()
                     Button("Sign offline") {
                         wallet.run { rpc in
-                            try await wallet.authenticate("Sign the reviewed Monero payment offline")
+                            try await wallet.authorizePayment("Sign the reviewed Monero payment offline", using: rpc)
+                            guard confirmed, !wallet.hidden else { throw CancellationError() }
                             let result = try await rpc.signTransfer(request)
                             try Task.checkCancellation()
                             signed = result
@@ -188,7 +189,8 @@ struct SigningPage: View {
                     Spacer()
                     Button("Verify and submit") {
                         wallet.run { rpc in
-                            try await wallet.authenticate("Submit the signed Monero payment after fingerprint verification")
+                            try await wallet.authorizePayment("Submit the signed Monero payment after fingerprint verification", using: rpc)
+                            guard ready else { throw CancellationError() }
                             self.incoming = nil
                             let txid = try await rpc.submitTransfer(incoming, expectedFingerprint: expected)
                             try Task.checkCancellation()

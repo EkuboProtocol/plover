@@ -173,7 +173,7 @@ struct SendPage: View {
             Spacer()
             Button("Confirm and send") {
                 wallet.run { rpc in
-                    try await wallet.authenticate("Authorize this Monero payment")
+                    try await wallet.authorizePayment("Authorize this Monero payment", using: rpc)
                     guard wallet.canSpend, !wallet.hidden else { throw EngineError.unavailable }
                     do {
                         result = try await rpc.relay(tx)

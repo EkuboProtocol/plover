@@ -179,6 +179,7 @@ struct AccessPrompt: View {
         switch wallet.accessPage {
         case .send: return "Unlock to send"
         case .receive: return "Unlock to manage addresses"
+        case .settings: return "Unlock wallet controls"
         case .overview, .none: return "Unlock wallet"
         case let page?: return "Unlock to open \(page.rawValue)"
         }
@@ -187,7 +188,9 @@ struct AccessPrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.title2.bold())
-            Text("Plover is scanning with your view key. Unlock to check for spends and update your available balance.")
+            Text(wallet.accessPage == .settings
+                ? "This restores full wallet access. You can keep using connection and privacy settings without unlocking."
+                : "Plover is scanning with your view key. Unlock to check for spends and update your available balance.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if wallet.savedPassword {
                 Button {
@@ -203,7 +206,7 @@ struct AccessPrompt: View {
             if wallet.busy {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(wallet.progress).font(.callout)
+                    Text(wallet.progress).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
             } else if wallet.failure != nil {
                 Text(wallet.alertMessage).font(.callout).foregroundStyle(.orange)
@@ -245,14 +248,18 @@ struct LockedWallet: View {
                 Brand()
                 Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Wallet locked").font(.system(size: 32, weight: .semibold)).tracking(-0.9)
-                    Text("Plover can scan for payments while locked. Unlock to see your wallet.")
+                    Text(wallet.hidingDuringTransition ? "Wallet hidden" : "Wallet locked")
+                        .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
+                    Text(wallet.hidingDuringTransition
+                        ? "Wallet details stay hidden until the wallet finishes switching modes."
+                        : "You can leave your Mac locked while Plover checks for payments. Unlock to see your wallet.")
                         .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Label("View-only sync", systemImage: "lock.shield").font(.headline)
+                        Label(wallet.hidingDuringTransition ? "Wallet sync" : "View-only sync",
+                              systemImage: "lock.shield").font(.headline)
                         Spacer()
                         Text(wallet.route.title).foregroundStyle(.secondary)
                     }

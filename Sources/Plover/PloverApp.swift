@@ -70,15 +70,18 @@ struct PloverApp: App {
     weak var wallet: WalletModel?
     private var activity: TimeInterval = ProcessInfo.processInfo.systemUptime
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        let system = NSWorkspace.shared.notificationCenter
+    func observeSessionLocks(system: NotificationCenter, distributed: NotificationCenter) {
         for event in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
                       NSWorkspace.screensDidSleepNotification] {
             system.addObserver(self, selector: #selector(lockNow), name: event, object: nil)
         }
-        DistributedNotificationCenter.default().addObserver(self, selector: #selector(lockNow),
+        distributed.addObserver(self, selector: #selector(lockNow),
             name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        observeSessionLocks(system: NSWorkspace.shared.notificationCenter, distributed: DistributedNotificationCenter.default())
         NotificationCenter.default.addObserver(self, selector: #selector(minimized),
                                                name: NSWindow.didMiniaturizeNotification, object: nil)
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { event in

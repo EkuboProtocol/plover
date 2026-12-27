@@ -66,6 +66,17 @@ enum BackgroundSyncTests {
                 try await normal.setupBackgroundSync(name: "View", directory: directory, password: password)
                 throw CheckFailure(errorDescription: "View-only wallet accepted background mode")
             } catch WalletRPCError.server(-29) { }
+            try await normal.startBackgroundSync(watchWallet: "View")
+            try await checkHidden(normal)
+            try await checkRestricted(normal, address: address)
+            do {
+                try await normal.resumeWatchWallet(name: "View", password: "incorrect")
+                throw CheckFailure(errorDescription: "Wrong watch wallet password accepted")
+            } catch WalletRPCError.server(-22) {}
+            try await checkHidden(normal)
+            try await normal.resumeWatchWallet(name: "View", password: password)
+            try require(try await normal.accounts().first?.baseAddress == address, "Lost watch wallet on unlock")
+            print("OK   Watch wallet locked, refused a wrong password and reopened on the same engine")
             await reopened.stop()
         } catch {
             await engine.stop()
