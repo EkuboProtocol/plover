@@ -1,5 +1,18 @@
-/* Copyright (c) 2020-2021 tevador <tevador@gmail.com> */
-/* See LICENSE for licensing information */
+/*
+ * Copyright (c) 2020-2026 tevador <tevador@gmail.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #include "polyseed.h"
 #include "dependency.h"
@@ -81,14 +94,16 @@ static int lang_search(const polyseed_lang* lang, const char* word,
 }
 
 static int compare_str(const char* key, const char* elm) {
+    const unsigned char* k = (const unsigned char*)key;
+    const unsigned char* e = (const unsigned char*)elm;
     for (;;) {
-        if (*key == '\0' || *key != *elm) {
+        if (*k == '\0' || *k != *e) {
             break;
         }
-        ++key;
-        ++elm;
+        ++k;
+        ++e;
     }
-    return (*key > *elm) - (*key < *elm);
+    return (*k > *e) - (*k < *e);
 }
 
 static int compare_str_wrap(const void* a, const void* b) {
@@ -98,20 +113,22 @@ static int compare_str_wrap(const void* a, const void* b) {
 }
 
 static int compare_prefix(const char* key, const char* elm, int n) {
+    const unsigned char* k = (const unsigned char*)key;
+    const unsigned char* e = (const unsigned char*)elm;
     for (int i = 1; ; ++i) {
-        if (*key == '\0') {
+        if (*k == '\0') {
             break;
         }
-        if (i >= n && key[1] == '\0') {
+        if (i >= n && k[1] == '\0') {
             break;
         }
-        if (*key != *elm) {
+        if (*k != *e) {
             break;
         }
-        ++key;
-        ++elm;
+        ++k;
+        ++e;
     }
-    return (*key > *elm) - (*key < *elm);
+    return (*k > *e) - (*k < *e);
 }
 
 static int compare_prefix_wrap(const void* a, const void* b) {
@@ -121,20 +138,22 @@ static int compare_prefix_wrap(const void* a, const void* b) {
 }
 
 static int compare_str_noaccent(const char* key, const char* elm) {
+    const unsigned char* k = (const unsigned char*)key;
+    const unsigned char* e = (const unsigned char*)elm;
     for (;;) {
-        while (*key < 0) { /* skip non-ASCII */
-            ++key;
+        while (*k >= 0x80) { /* skip non-ASCII */
+            ++k;
         }
-        while (*elm < 0) { /* skip non-ASCII */
-            ++elm;
+        while (*e >= 0x80) { /* skip non-ASCII */
+            ++e;
         }
-        if (*key == '\0' || *key != *elm) {
+        if (*k == '\0' || *k != *e) {
             break;
         }
-        ++key;
-        ++elm;
+        ++k;
+        ++e;
     }
-    return (*key > *elm) - (*key < *elm);
+    return (*k > *e) - (*k < *e);
 }
 
 static int compare_str_noaccent_wrap(const void* a, const void* b) {
@@ -144,32 +163,38 @@ static int compare_str_noaccent_wrap(const void* a, const void* b) {
 }
 
 static int compare_prefix_noaccent(const char* key, const char* elm, int n) {
+    const unsigned char* k = (const unsigned char*)key;
+    const unsigned char* e = (const unsigned char*)elm;
     for (int i = 1; ; ++i) {
-        while (*key < 0) { /* skip non-ASCII */
-            ++key;
+        while (*k >= 0x80) { /* skip non-ASCII */
+            ++k;
         }
-        while (*elm < 0) { /* skip non-ASCII */
-            ++elm;
+        while (*e >= 0x80) { /* skip non-ASCII */
+            ++e;
         }
-        if (*key == '\0') {
+        if (*k == '\0') {
             break;
         }
-        if (i >= n && key[1] == '\0') {
+        const unsigned char* next = k + 1;
+        while (*next >= 0x80) { /* skip non-ASCII */
+            ++next;
+        }
+        if (i >= n && *next == '\0') {
             break;
         }
-        if (*key != *elm) {
+        if (*k != *e) {
             break;
         }
-        ++key;
-        ++elm;
+        ++k;
+        ++e;
     }
-    while (*key < 0) { /* skip non-ASCII */
-        ++key;
+    while (*k >= 0x80) { /* skip non-ASCII */
+        ++k;
     }
-    while (*elm < 0) { /* skip non-ASCII */
-        ++elm;
+    while (*e >= 0x80) { /* skip non-ASCII */
+        ++e;
     }
-    return (*key > *elm) - (*key < *elm);
+    return (*k > *e) - (*k < *e);
 }
 
 static int compare_prefix_noaccent_wrap(const void* a, const void* b) {
@@ -202,10 +227,22 @@ int polyseed_lang_find_word(const polyseed_lang* lang, const char* word) {
     return lang_search(lang, word, cmp);
 }
 
-bool polyseed_phrase_decode(const polyseed_phrase phrase,
+static bool idx_equal(const uint_fast16_t a[POLYSEED_NUM_WORDS],
+    const uint_fast16_t b[POLYSEED_NUM_WORDS]) {
+    uint_fast16_t diff = 0;
+    for (int wi = 0; wi < POLYSEED_NUM_WORDS; ++wi) {
+        diff |= a[wi] ^ b[wi];
+    }
+    return diff == 0;
+}
+
+polyseed_status polyseed_phrase_decode(const polyseed_phrase phrase,
     uint_fast16_t idx_out[POLYSEED_NUM_WORDS], const polyseed_lang** lang_out) {
-    /* Iterate through all languages and try to find one where
+    /* Iterate through all languages and try to find just one where
        all the words are a match. */
+    uint_fast16_t idx[POLYSEED_NUM_WORDS];
+    bool have_lang = false;
+    polyseed_status status = POLYSEED_ERR_LANG;
     for (int li = 0; li < NUM_LANGS; ++li) {
         const polyseed_lang* lang = languages[li];
         polyseed_cmp* cmp = get_comparer(lang);
@@ -217,17 +254,47 @@ bool polyseed_phrase_decode(const polyseed_phrase phrase,
                 success = false;
                 break;
             }
-            idx_out[wi] = value;
+            idx[wi] = value;
         }
         if (!success) {
             continue;
         }
+        if (have_lang) {
+            if (!idx_equal(idx, idx_out)) {
+                /* The phrase can decode to different seeds in multiple languages.
+                Use polyseed_phrase_decode_explicit. */
+                status = POLYSEED_ERR_MULT_LANG;
+                break;
+            }
+            /* A different language decodes to the same seed. */
+            continue;
+        }
+        have_lang = true;
+        status = POLYSEED_OK;
+        for (int wi = 0; wi < POLYSEED_NUM_WORDS; ++wi) {
+            idx_out[wi] = idx[wi];
+        }
         if (lang_out != NULL) {
             *lang_out = lang;
         }
-        return true;
     }
-    return false;
+    MEMZERO_LOC(idx);
+    return status;
+}
+
+polyseed_status polyseed_phrase_decode_explicit(const polyseed_phrase phrase,
+    const polyseed_lang* lang, uint_fast16_t idx_out[POLYSEED_NUM_WORDS]) {
+
+    polyseed_cmp* cmp = get_comparer(lang);
+    for (int wi = 0; wi < POLYSEED_NUM_WORDS; ++wi) {
+        const char* word = phrase[wi];
+        int value = lang_search(lang, word, cmp);
+        if (value < 0) {
+            return POLYSEED_ERR_LANG;
+        }
+        idx_out[wi] = value;
+    }
+    return POLYSEED_OK;
 }
 
 void polyseed_lang_check(const polyseed_lang* lang) {
@@ -237,7 +304,7 @@ void polyseed_lang_check(const polyseed_lang* lang) {
         const char* prev = lang->words[0];
         for (int i = 1; i < POLYSEED_LANG_SIZE; ++i) {
             const char* word = lang->words[i];
-            assert(("incorrectly sorted wordlist", cmp(&prev, &word) < 0));
+            assert(cmp(&prev, &word) < 0 && "incorrectly sorted wordlist");
             prev = word;
         }
     }
@@ -246,7 +313,7 @@ void polyseed_lang_check(const polyseed_lang* lang) {
         polyseed_str norm;
         const char* word = lang->words[i];
         UTF8_DECOMPOSE(word, norm);
-        assert(("incorrectly normalized wordlist", !strcmp(word, norm)));
+        assert(!strcmp(word, norm) && "incorrectly normalized wordlist");
     }
     /* accented languages must be composed */
     assert(!lang->has_accents || lang->compose);

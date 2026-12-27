@@ -1,5 +1,18 @@
-/* Copyright (c) 2020-2021 tevador <tevador@gmail.com> */
-/* See LICENSE for licensing information */
+/*
+ * Copyright (c) 2020-2026 tevador <tevador@gmail.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #include "polyseed.h"
 #include "dependency.h"
@@ -63,7 +76,7 @@ polyseed_status polyseed_create(unsigned features, polyseed_data** seed_out) {
         return POLYSEED_ERR_UNSUPPORTED;
     }
 
-    /* alocate memory */
+    /* allocate memory */
     polyseed_data* seed = ALLOC(sizeof(polyseed_data));
     if (seed == NULL) {
         return POLYSEED_ERR_MEMORY;
@@ -134,6 +147,8 @@ size_t polyseed_encode(const polyseed_data* data, const polyseed_lang* lang,
     /* output words */
     for (w = 0; w < POLYSEED_NUM_WORDS - 1; ++w) {
         write_str(&pos, WORD(w));
+        str_size = pos - str_tmp;
+        assert(str_size < POLYSEED_STR_SIZE);
         write_str(&pos, lang->separator);
     }
     write_str(&pos, WORD(w));
@@ -172,7 +187,7 @@ polyseed_status polyseed_decode(const char* str, polyseed_coin coin,
     polyseed_status res;
     polyseed_data* seed;
 
-    /* canonical decomposition */
+    /* compatibility decomposition */
     size_t str_size = UTF8_DECOMPOSE(str, str_tmp);
     assert(str_size < POLYSEED_STR_SIZE);
 
@@ -183,8 +198,9 @@ polyseed_status polyseed_decode(const char* str, polyseed_coin coin,
     }
 
     /* decode words into polynomial coefficients */
-    if (!polyseed_phrase_decode(words, poly.coeff, lang_out)) {
-        res = POLYSEED_ERR_LANG;
+    res = polyseed_phrase_decode(words, poly.coeff, lang_out);
+
+    if (res != POLYSEED_OK) {
         goto cleanup;
     }
 
@@ -197,7 +213,76 @@ polyseed_status polyseed_decode(const char* str, polyseed_coin coin,
         goto cleanup;
     }
 
-    /* alocate memory */
+    /* allocate memory */
+    seed = ALLOC(sizeof(polyseed_data));
+
+    if (seed == NULL) {
+        res = POLYSEED_ERR_MEMORY;
+        goto cleanup;
+    }
+
+    /* decode polynomial into seed data */
+    polyseed_poly_to_data(&poly, seed);
+
+    /* check features */
+    if (!polyseed_features_supported(seed->features)) {
+        polyseed_free(seed);
+        res = POLYSEED_ERR_UNSUPPORTED;
+        goto cleanup;
+    }
+
+    *seed_out = seed;
+    res = POLYSEED_OK;
+
+cleanup:
+    MEMZERO_LOC(str_tmp);
+    MEMZERO_LOC(words);
+    MEMZERO_LOC(poly);
+    return res;
+}
+
+polyseed_status polyseed_decode_explicit(const char* str, polyseed_coin coin,
+    const polyseed_lang* lang, polyseed_data** seed_out) {
+
+    assert(str != NULL);
+    assert((gf_elem)coin < GF_SIZE);
+    assert(lang != NULL);
+    assert(seed_out != NULL);
+    CHECK_DEPS();
+
+    polyseed_str str_tmp;
+    polyseed_phrase words;
+    gf_poly poly = { 0 };
+    polyseed_status res;
+    polyseed_data* seed;
+
+    /* compatibility decomposition */
+    size_t str_size = UTF8_DECOMPOSE(str, str_tmp);
+    assert(str_size < POLYSEED_STR_SIZE);
+
+    /* split into words */
+    if (str_split(str_tmp, words) != POLYSEED_NUM_WORDS) {
+        res = POLYSEED_ERR_NUM_WORDS;
+        goto cleanup;
+    }
+
+    /* decode words into polynomial coefficients */
+    res = polyseed_phrase_decode_explicit(words, lang, poly.coeff);
+
+    if (res != POLYSEED_OK) {
+        goto cleanup;
+    }
+
+    /* finalize polynomial */
+    poly.coeff[POLY_NUM_CHECK_DIGITS] ^= coin;
+
+    /* checksum */
+    if (!gf_poly_check(&poly)) {
+        res = POLYSEED_ERR_CHECKSUM;
+        goto cleanup;
+    }
+
+    /* allocate memory */
     seed = ALLOC(sizeof(polyseed_data));
 
     if (seed == NULL) {
@@ -272,7 +357,7 @@ polyseed_status polyseed_load(const polyseed_storage storage,
     polyseed_status res;
     polyseed_data* seed;
 
-    /* alocate memory */
+    /* allocate memory */
     seed = ALLOC(sizeof(polyseed_data));
 
     if (seed == NULL) {
@@ -325,11 +410,11 @@ void polyseed_crypt(polyseed_data* seed, const char* password) {
     /* derive an encryption mask */
     uint8_t mask[32];
 
-    char salt[16] = "POLYSEED mask";
+    uint8_t salt[16] = "POLYSEED mask";
     salt[14] = 0xff;
     salt[15] = 0xff;
 
-    PBKDF2_SHA256(pass_norm, str_size, salt, sizeof(salt),
+    PBKDF2_SHA256((const uint8_t*)pass_norm, str_size, salt, sizeof(salt),
         KDF_NUM_ITERATIONS, mask, sizeof(mask));
 
     /* apply mask */

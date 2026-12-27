@@ -15,7 +15,7 @@ issuer=${APPLE_API_ISSUER_ID:-}
 unset MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_TEAM_ID
 unset APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID
 
-repo=moodysalem/plover
+repo=EkuboProtocol/plover
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
    "${GITHUB_REPOSITORY:-}" == "$repo" && "${GITHUB_REF:-}" == refs/heads/main &&
    "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == macOS &&
@@ -61,7 +61,7 @@ preflight() {
     # never be mistaken for an available version.
     gh api "repos/$repo" | jq -e --arg repo "$repo" \
         '.full_name == $repo and .private == true and .default_branch == "main"' >/dev/null ||
-        fail "A private moodysalem/plover repository with main as default is required."
+        fail "A private EkuboProtocol/plover repository with main as default is required."
     [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]] ||
         fail "The main branch has moved. Start a new run."
     gh api --paginate "repos/$repo/git/matching-refs/tags/$tag" |
@@ -174,7 +174,7 @@ case "${1:-}" in
         python3 Tests/GuardianChecks.py
         python3 Tests/NodeInfoChecks.py
         scripts/check-keychain.sh
-        PLOVER_TEST_BUNDLE="$PWD/$app" scripts/check-interface.sh --locked-catch-up --all
+        PLOVER_TEST_BUNDLE="$PWD/$app" scripts/check-interface.sh
         ;;
     preflight) preflight ;;
     prepare)

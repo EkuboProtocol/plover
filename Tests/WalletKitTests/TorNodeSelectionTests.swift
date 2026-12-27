@@ -7,7 +7,7 @@ enum TorNodeSelectionTests {
     static func run() async throws {
         try require(Route.automaticTor.usesTor && Route.tor(Chain.main.preferredOnion).usesTor,
                     "Automatic and manually selected onions must both use Tor")
-        try require(!Route.offline.usesTor && !Route.local(18081).usesTor, "Offline or loopback classified as Tor")
+        try require(!Route.offline.usesTor, "Offline classified as Tor")
 
         for chain in Chain.allCases {
             let catalog = Set(chain.onions)

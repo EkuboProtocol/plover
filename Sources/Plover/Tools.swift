@@ -135,7 +135,7 @@ struct ToolsPage: View {
                         Button(action) { submit() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Your remote node can see which transaction ID you request, even over Tor. Use a local node to keep the lookup private.")
+                        Text("Your remote node can see which transaction ID you request, even over Tor.")
                     }
                 }
             }

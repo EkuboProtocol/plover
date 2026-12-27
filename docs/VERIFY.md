@@ -101,34 +101,31 @@ If all checks pass, reopen the verified DMG and drag Plover to Applications. If 
 Create a disposable Stagenet wallet offline. Choose **Tor → Automatic** before opening it. Plover compares up to three random onion nodes in parallel and times a repeat status request to estimate latency. Each candidate can see the timing of its requests. Probes carry no wallet details. Only the selected node receives wallet sync requests. A quick status reply does not guarantee a fast scan.
 
 1. In **Settings**, note the onion address and choose **Switch node**. A successful switch should show a different onion without closing the wallet or asking for another password. The change may wait for a block download. If no candidate qualifies, the existing node should remain selected.
-2. Close and reopen Plover. Automatic Tor should still be selected for the same wallet. The app should wait for you to open the wallet or start a locked scan before connecting.
+2. Close and reopen Plover. Automatic Tor should still be selected for the same wallet. The app should wait for you to open the wallet before connecting.
 3. Use **Manual** to select a specific onion without comparison requests. Plover does not silently switch nodes. To compare alternatives, explicitly select **Automatic** in the connection settings.
 
 See the [selection algorithm and privacy limits](../SECURITY.md#choosing-a-tor-node).
 
 ## Test the lock behavior
 
-Use a fresh, full Stagenet wallet. Choose **Sync over Tor** or your own local node. Keep Plover running and the laptop lid open. For a visible catch-up test, use a disposable wallet that has blocks left to scan.
+Use a fresh, full Stagenet wallet. Choose **Sync over Tor**.
 
-1. Open **Settings → Background sync**. Both **Keep syncing while locked** and **Prevent idle sleep while catching up** default to on. In **Settings → Privacy**, the default inactivity timer is **Never**. A previously chosen timer still applies.
-2. From **Overview**, note the current height and remaining blocks. Press **⌘L** while blocks are downloading. Check that the wallet name, amounts, history and exact heights are hidden and the lock screen shows progress. You may briefly see **Wallet hidden** before **Wallet locked**. While Monero switches to view-only mode, its engine can still hold the spend key. Plover revokes ordinary wallet requests and waits up to 120 seconds for a busy refresh or three seconds otherwise. A failed switch closes the wallet.
-3. Lock macOS and let the display sleep. After allowing time for blocks to download, sign back in to the Mac. The wallet should still be locked. Look for progress or **Caught up with node**. Unlock Plover and compare the scanned height with the node’s report. A node can report an incorrect height.
-4. Repeat with **Start sync locked** at login. Also try locking macOS immediately after authenticating during a normal online login. A successful login should finish with wallet details hidden in both cases.
-5. Try unlocking during a download. When **Cancel unlock** is available, select it or press **Esc**. The wallet should stay locked and continue scanning. A slow node can delay the return to full access.
-6. Press **⇧⌘L** or choose **Stop sync and close wallet**. The session should end. Offline wallets close on lock. Imported watch-only wallets also support locked scans. Reopen the wallet online after enabling background sync in Settings.
+1. In **Settings → Privacy**, the default inactivity timer is **Never**. A previously chosen timer still applies.
+2. Press **⌘L** or lock macOS. The wallet should close immediately, stopping both the wallet engine and Tor cleanly. Wallet details, amounts, history and heights are cleared from the screen.
+3. Reopen the wallet online to resume scanning from the saved cache. Offline wallets also close on lock.
 
-The idle sleep request uses additional battery power and ends when the local scan reaches the reported head, the wallet closes or ten minutes pass without a local height increase. Actual system sleep, closing the lid or a lost connection can interrupt scanning. The [automated check](../README.md#verification) uses `scripts/check-interface.sh --locked-catch-up` to exercise the app’s lock handler, inspect macOS power assertions and verify catch-up on an isolated test chain. It leaves the Mac itself unlocked.
+**Prevent idle sleep while catching up** (under **Settings → Privacy**) uses additional battery power during foreground online scans and ends when the local scan reaches the reported head, the wallet closes or ten minutes pass without a local height increase. Actual system sleep, closing the lid or a lost connection can interrupt scanning.
 
 ### Check one-unlock access
 
 * Open a full wallet with **Never** selected. During catch-up, switch between pages and open **Settings**. No page should ask for a second unlock. Sending still needs a successful sync.
 * In **Receive**, select a subaddress from the visible list and copy it. Confirm that the label and usage stay unchanged.
-* Minimize the window, wait five minutes and bring it back. If macOS stayed unlocked and the display stayed awake, the wallet should still have spending access. Set a short inactivity timer and wait again. Wallet details should now disappear and the online scan should continue.
+* Minimize the window, wait five minutes and bring it back. If macOS stayed unlocked and the display stayed awake, the wallet should still have spending access. Set a short inactivity timer and wait again. The wallet should now lock and close cleanly.
 * With disposable test funds only, review the recipient, amount and fee. Confirming a payment no longer asks for another password or Mac authentication. **Anyone using the unlocked wallet can approve payments.**
-* Create and restore disposable wallets with the defaults. Each unlock should require Mac authentication. Cancelling it must leave the wallet closed or locked. In Settings, check that you can **Set password** after authenticating and cannot remove the sole generated password.
+* Create and restore disposable wallets with the defaults. Each unlock should require Mac authentication. Cancelling it must leave the wallet closed. In Settings, check that you can **Set password** after authenticating and cannot remove the sole generated password.
 * Reopen using your chosen password. Cancel **Change password** and check that the current password still works. Viewing a recovery phrase or private key should require Mac authentication and the secret should disappear automatically.
 
-Read the [privacy model](../SECURITY.md#background-sync-and-locking) for the limits of local protection and network privacy.
+Read the [privacy model](../SECURITY.md#locking-and-local-limits) for the limits of local protection and network privacy.
 
 ## Review the source
 
@@ -138,6 +135,6 @@ Use the exact source commit linked from the release. Review [Monero staging](../
 
 ## Before public distribution
 
-* Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, automatic and manual Tor selection, unavailable Tor, background scanning, full close and interrupted sync.
-* Arrange independent review of recovery, local authentication, Keychain access, payment review, signing, background sync and subprocess isolation. Publish the exact revision, scope and unresolved issues.
+* Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, automatic and manual Tor selection, unavailable Tor, lock/close and interrupted sync.
+* Arrange independent review of recovery, local authentication, Keychain access, payment review, signing and subprocess isolation. Publish the exact revision, scope and unresolved issues.
 * Confirm the upstream notices and corresponding sources, establish a private security-reporting channel and review the release links. Follow the [Pages guide](PAGES.md) after approval.

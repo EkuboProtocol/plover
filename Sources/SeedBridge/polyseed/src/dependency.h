@@ -1,5 +1,18 @@
-/* Copyright (c) 2020-2021 tevador <tevador@gmail.com> */
-/* See LICENSE for licensing information */
+/*
+ * Copyright (c) 2020-2026 tevador <tevador@gmail.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 #ifndef DEPENDENCY_H
 #define DEPENDENCY_H
@@ -24,9 +37,9 @@ extern polyseed_dependency polyseed_deps;
 /* only normalize strings that contain non-ASCII characters */
 static size_t utf8_nfkd_lazy(const char* str, polyseed_str norm) {
     size_t size = 0;
-    const char* pos = str;
+    const unsigned char* pos = (const unsigned char*)str;
     while (*pos != '\0' && size < POLYSEED_STR_SIZE - 1) {
-        if (*pos < 0) { /* non-ASCII */
+        if (*pos >= 0x80) { /* non-ASCII */
             return polyseed_deps.u8_nfkd(str, norm);
         }
         norm[size] = *pos;

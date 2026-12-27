@@ -9,7 +9,6 @@ public enum Chain: String, CaseIterable, Sendable {
         if self == .stage, let stage = onions.first(where: { $0.hasPrefix("plowsoffjexmxalw") }) { return stage }
         return onions[0]
     }
-    public var localPort: UInt16 { self == .main ? 18081 : 38081 }
     /// A display-only fallback during header download. Ignore old catalogs
     /// and implausible clocks. Never use this to set recovery or spend heights.
     public func estimatedHead(on date: Date = Date()) -> UInt64? {
@@ -32,12 +31,12 @@ public enum Chain: String, CaseIterable, Sendable {
 }
 
 public enum Route: Equatable, Sendable {
-    case offline, local(UInt16), tor(String), automaticTor
+    case offline, tor(String), automaticTor
 
     public var usesTor: Bool {
         switch self {
         case .tor, .automaticTor: return true
-        case .offline, .local: return false
+        case .offline: return false
         }
     }
 
@@ -52,8 +51,6 @@ public enum Route: Equatable, Sendable {
         switch self {
         case .offline:
             return (["--offline"], nil)
-        case .local(let port) where port > 0:
-            return (["--daemon-address", "http://127.0.0.1:\(port)"], port)
         case .tor(let node) where Self.validOnion(node):
             guard let proxy, proxy > 0 else { throw EngineError.route }
             return (["--daemon-address", "http://\(node)", "--proxy", "127.0.0.1:\(proxy)"], proxy)
@@ -64,7 +61,6 @@ public enum Route: Equatable, Sendable {
     public var title: String {
         switch self {
         case .offline: return "Offline"
-        case .local: return "Local node"
         case .tor, .automaticTor: return "Tor"
         }
     }
@@ -74,7 +70,7 @@ public enum EngineError: LocalizedError {
     case route, noTorNode, engine, files, invalidName, duplicate, unavailable
     public var errorDescription: String? {
         switch self {
-        case .route: return "Choose a v3 onion address and port, or your own local node."
+        case .route: return "Choose a v3 onion address and port."
         case .noTorNode: return "No synced node responded over Tor. Retry to check another selection, choose a node manually or open offline."
         case .engine: return "The private wallet service could not start. Check the app bundle and try again."
         case .files: return "The wallet folder is unavailable or has unsafe permissions."

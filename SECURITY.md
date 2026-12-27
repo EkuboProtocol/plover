@@ -1,6 +1,6 @@
 # Plover privacy and security
 
-This is an unaudited wallet. The checks in this repository demonstrate specific behaviors with disposable keys. They do not establish anonymity, the absence of information leaks, or the safety of using real funds. Never include recovery words, wallet files, passwords, keys, private transaction data or signed transaction files in a bug report.
+This is an unaudited wallet. The checks in this repository demonstrate specific behaviors with disposable keys. They do not establish anonymity, the absence of information leaks, or the safety of using real funds. Never include recovery words, wallet files, passwords, keys or private transaction data in a bug report.
 
 ## Connections
 
@@ -8,7 +8,6 @@ This is an unaudited wallet. The checks in this repository demonstrate specific 
 | --- | --- |
 | Offline | A loopback RPC listener with no outbound network rule. Used for every creation and recovery. |
 | Tor | One outbound port on loopback, assigned to a private bundled Tor process. The engine uses SOCKS to reach one v3 onion service at a time for sync and broadcast. |
-| Local node | One explicit loopback port for an independently managed Monero daemon. Plover cannot enforce that daemon's peer or proxy settings. |
 
 The app gives the engine a numeric loopback bind address, an untrusted daemon setting and disabled DNS. An extra macOS sandbox profile limits the engine's network access. Launch fails if that profile cannot be applied. This depends on macOS continuing to provide `sandbox-exec`. The app itself is not an App Sandbox app. The Tor process must contact the Tor network. It uses its own state directory, retains entry guards across sessions and accepts only onion destinations. A Tor failure never switches to direct remote traffic. The app monitors process liveness and locks on detected process exit.
 
@@ -20,11 +19,11 @@ This policy differs from [Feather's default Tor policy](https://docs.featherwall
 
 Plover rejects malformed responses, wrong networks and unsuitable sync reports. If two of three heights agree within two blocks and the third is an outlier, it discards that outlier. It prefers the fastest valid repeat, using the first response times for ties or when no repeats finish. These measurements predict neither sustained bandwidth nor trustworthiness. Node claims cannot authorize spending, set a restore height or establish sync completion.
 
-The [transport](Sources/CWalletTransport/Transport.c) restricts sockets to the current loopback Tor proxy, delegates onion resolution to Tor, disables proxy bypass and redirects, and caps replies at 16 KiB. Probes contain no wallet identifiers or scan position. Every candidate can observe request timing. Parallel checks can make timing easier to correlate. Plover keeps no persistent latency history. **Manual** skips these probes, as do Offline and local mode.
+The [transport](Sources/CWalletTransport/Transport.c) restricts sockets to the current loopback Tor proxy, delegates onion resolution to Tor, disables proxy bypass and redirects, and caps replies at 16 KiB. Probes contain no wallet identifiers or scan position. Every candidate can observe request timing. Parallel checks can make timing easier to correlate. Plover keeps no persistent latency history. **Manual** skips these probes, as does Offline mode.
 
 **Switch node** repeats the comparison without the current onion. The [backend](Sources/WalletKit/Backend.swift) keeps the wallet and Tor proxy open. Monero switches between batches. Only one node at a time receives wallet requests. A failed comparison leaves the existing connection in place. If Plover cannot determine whether the endpoint changed, it closes the session. Plover never silently rotates nodes or falls back to a direct connection.
 
-Launching Plover alone starts no connection. Successful automatic Tor login preselects that route for the same wallet and network. Choosing a different route clears this preference. The preference contains no onion address or local port.
+Launching Plover alone starts no connection. Successful automatic Tor login preselects that route for the same wallet and network. Choosing a different route clears this preference. The preference contains no onion address.
 
 ## Local data and lock behavior
 
@@ -37,26 +36,18 @@ Launching Plover alone starts no connection. Successful automatic Tor login pres
 * **Keychain.** By default, Plover generates a random 256-bit password for each new or restored wallet. Before making the wallet available, it saves the password in this Mac’s login Keychain with synchronization disabled and the default application access policy. Plover uses a hash of the wallet path for lookup. A guessable wallet name can still be inferred. Plover never saves recovery words, offsets, private keys or RPC passwords in Keychain.
 * **Access.** Plover requests Mac authentication before retrieving a password. This check runs in the app. A person with sufficient Keychain access may recover the password. You can choose a nonempty password at setup or use **Set password** after Mac authentication. Plover offers no option to forget the sole generated password. Previously saved custom passwords remain optional and can be removed in Settings.
 * **Recovery.** Set a custom password before moving or renaming wallet files. If you have already moved them, return them to the original location and filename. If the generated password is lost, restore under a different name using the original recovery phrase with any seed offset, or the original keys. Local labels and notes may be lost. Backups can retain previous passwords.
-* **Payments and signing.** Anyone using an unlocked full wallet can review and confirm payments, sign offline or submit a signed file without authenticating again. Plover requires Mac authentication to display a recovery phrase or private key, then hides the secret automatically.
+* **Payments.** Anyone using an unlocked full wallet can review and confirm payments without authenticating again. Plover requires Mac authentication to display a recovery phrase or private key, then hides the secret automatically.
 * **Contacts.** The wallet interface no longer reads or edits the address book. Existing entries can remain in the wallet files.
 
-## Background sync and locking
+## Locking and local limits
 
 **Unlocked wallet.** The default inactivity setting is **Never**. Spending access remains available until you lock or close the wallet. Minimizing the window leaves the session unlocked. Choose a timer in **Settings → Privacy** to lock after inactivity. Anyone at an unlocked Mac may see balances, transaction history and wallet details.
 
-**Hidden wallet.** Press **⌘L**, lock macOS or let the chosen timer expire. Switching users or sleeping the display also hides wallet details. On an eligible online wallet, Plover revokes foreground access, invalidates reviewed transactions and asks [Monero’s background sync](https://github.com/monero-project/monero/blob/v0.18.5.5/src/wallet/wallet2.cpp#L14950-L15059) to drop the spend key. The [RPC client](Sources/WalletKit/WalletTransport.swift) restricts operations to scanning, checkpoints, shutdown and authenticated resume. The private view key remains in memory and can reveal incoming payments. Monero can miss outgoing payments until the next unlock reconciles the cache. Network traffic continues and anyone at Plover’s lock screen can see scan progress.
+**Locking and closing.** Press **⌘L**, lock macOS, switch users, sleep the display or let the chosen timer expire to lock the wallet. Locking closes the wallet, invalidates reviewed transactions and stops both the wallet engine and Tor. The guardian allows a short graceful exit before forcing termination. Interrupting a transaction can leave its delivery uncertain. Check history before retrying. Plover does not automatically resend a payment.
 
-**Imported watch-only wallets.** Plover accepts the watch-only lock path only for a marked wallet if Monero also confirms it is watch-only. The scanner has the same restrictions as a hidden full wallet. To resume, Monero reopens the same wallet with its password on the same engine. A rejected password leaves watch-only scanning active.
-
-**Time to drop spending access.** A [foreground download](https://github.com/monero-project/monero/blob/v0.18.5.5/src/wallet/wallet_rpc_server.cpp#L217-L298) can occupy Monero’s RPC thread. Plover hides the wallet and revokes normal local requests while waiting up to 120 seconds for an active refresh to yield and Monero to switch modes. The [timeout](Sources/WalletKit/BackgroundSync.swift) is three seconds otherwise. The spend key may remain in the engine’s memory during this interval. If the switch fails or times out, Plover requests shutdown. The guardian allows a short graceful exit before forcing termination. These deadlines govern the request, with no guarantee of a precise memory erasure time.
-
-**Login and unlock.** With **Keep syncing while locked** enabled, a Mac lock during initial online login after password submission lets a successful login finish directly into a hidden scan. The engine needs the wallet password and can briefly hold spending keys while opening. Choose **Start sync locked** to skip the initial balance and history reads. While locked, Plover retries timed-out progress reads, timer setup and saves. Unlocking asks Monero to pause between batches, then checks the password and reconciles payments. Cancelling during the wait or entering a wrong password leaves the scanner active. Locking again after the password check begins can close the session.
-
-**Power and sleep.** By default, [Plover asks macOS to prevent idle system sleep](Sources/Plover/ScanActivity.swift) during online catch-up, including while locked. The display can sleep. This costs battery power, and the request can appear in system diagnostics. Plover releases it on close, when caught up to the node’s reported height, or after ten minutes without a local height increase. It can request it again as scanning progresses. An inaccurate node report can affect this timing. Closing the lid or explicitly [putting the Mac to sleep](https://support.apple.com/guide/mac-help/put-your-mac-to-sleep-or-wake-it-mh10330/mac) can interrupt scanning. To let macOS idle normally, turn off **Settings → Background sync → Prevent idle sleep while catching up**.
+**Power and sleep.** By default, [Plover asks macOS to prevent idle system sleep](Sources/Plover/ScanActivity.swift) during foreground online catch-up. The display can sleep. This costs battery power, and the request can appear in system diagnostics. Plover releases it on close, when caught up to the node’s reported height, or after ten minutes without a local height increase. It can request it again as scanning progresses. An inaccurate node report can affect this timing. Closing the lid or explicitly [putting the Mac to sleep](https://support.apple.com/guide/mac-help/put-your-mac-to-sleep-or-wake-it-mh10330/mac) can interrupt scanning. To let macOS idle normally, turn off **Prevent idle sleep while catching up** in **Settings → Privacy**.
 
 Setup, backup and credential screens still time out.
-
-**Full close.** Press **⇧⌘L** to close the wallet and stop the engine and Tor. Disable **Keep syncing while locked** for this behavior on every lock. Offline wallets and wallets performing sensitive operations close on lock. Interrupting a transaction can leave its delivery uncertain. Check history before retrying. Plover does not automatically resend a payment.
 
 ## Other local limits
 

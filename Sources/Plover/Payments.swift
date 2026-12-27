@@ -56,15 +56,11 @@ struct SendPage: View {
                 else { Label("View-only wallet", systemImage: "eye") }
             } description: {
                 Text(wallet.route == .offline
-                     ? "Connect over Tor or to a local node to send a payment."
-                     : "Prepare a payment here, then sign it on your offline Mac.")
+                     ? "Connect over Tor to send a payment."
+                     : "This wallet can view balances and receive payments, but cannot sign transfers.")
             } actions: {
                 if wallet.route == .offline {
                     Button("Connection settings") { wallet.networkSheet = true }.buttonStyle(ActionStyle())
-                }
-                if !wallet.watchOnly || wallet.route != .offline {
-                    Button("Offline signing") { wallet.page = .sign }
-                        .buttonStyle(ActionStyle(prominent: wallet.route != .offline))
                 }
             }
         } else {

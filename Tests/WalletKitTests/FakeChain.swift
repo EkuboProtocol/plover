@@ -39,14 +39,6 @@ final class FakeChain {
         try waitForTestProcess(server, timeout: .seconds(10))
     }
 
-    // Hold this test's local node still long enough to check power management.
-    // Always let it run again, including on cancellation and assertion failures.
-    @MainActor func whilePaused(_ body: @MainActor () async throws -> Void) async throws {
-        try require(server.isRunning && server.suspend(), "Could not pause the isolated node.")
-        defer { _ = server.resume() }
-        try await body()
-    }
-
     private func call(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
         try require(server.isRunning, "The isolated node stopped.")
         let rpc = Process()

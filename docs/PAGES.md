@@ -4,7 +4,7 @@ The static site in [docs](./) is staged for **v0.1.8**. Keep the repository priv
 
 ## Preview
 
-From the project root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [the local site](http://127.0.0.1:8000/). Check the narrow and wide layouts, Stagenet warning, version, system requirements, [Tor node selection](VERIFY.md#check-tor-node-selection), [locked sync](VERIFY.md#test-the-lock-behavior) and [unlocked payment access](VERIFY.md#check-one-unlock-access). The download, source and verification links target the release tag. Visitors cannot use them while the repository is private or the release is a draft.
+From the project root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory docs` and open [the local site](http://127.0.0.1:8000/). Check the narrow and wide layouts, Stagenet warning, version, system requirements, [Tor node selection](VERIFY.md#check-tor-node-selection), [lock behavior](VERIFY.md#test-the-lock-behavior) and [unlocked payment access](VERIFY.md#check-one-unlock-access). The download, source and verification links target the release tag. Visitors cannot use them while the repository is private or the release is a draft.
 
 ## Publish after approval
 

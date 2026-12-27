@@ -2,7 +2,7 @@ import Foundation
 import WalletKit
 
 enum PolyseedTests {
-    // Public fixtures from tevador/polyseed tests/tests.c at 3ef3669.
+    // Public fixtures from tevador/polyseed tests/tests.c at 77fb6baa35.
     // Expected mnemonics were computed independently with Python hashlib using
     // pbkdf2_dummy1 and pbkdf2_dummy2's exact bytes, then standard Electrum
     // English encoding. The English vector also runs through wallet RPC.

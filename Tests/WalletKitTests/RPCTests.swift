@@ -10,7 +10,6 @@ enum RPCTests {
         let engine = Backend(binaries: base.appendingPathComponent(".cache/runtime/bin"), vault: vault)
         do {
             let rpc = try await engine.start(chain: .stage, route: .offline)
-            try transferFiles(in: vault.root)
             try await wallet(rpc, vault: vault)
             await engine.stop()
             do {
@@ -32,29 +31,6 @@ enum RPCTests {
                         "18446744.073709551616", "18446745"] {
             try require(XMR.parse(invalid) == nil, "Malformed or overflowing amount accepted")
         }
-    }
-
-    private static func transferFiles(in root: URL) throws {
-        let path = root.appendingPathComponent("unsigned.tx")
-        let alias = root.appendingPathComponent("alias.tx")
-        let fixture = Data("Monero unsigned tx set\u{05}fixture".utf8)
-        try WalletFile.write(fixture, signed: false, to: path)
-        try require(try WalletFile.read(path, signed: false) == fixture, "Offline payment file round trip")
-        let attributes = try FileManager.default.attributesOfItem(atPath: path.path)
-        try require((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600, "Transfer file permissions")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: path)
-        do {
-            _ = try WalletFile.read(alias, signed: false)
-            throw CheckFailure(errorDescription: "Accepted a symbolic link for a payment file")
-        } catch WalletRPCError.invalidTransferFile {}
-        do {
-            _ = try WalletFile.read(path, signed: true)
-            throw CheckFailure(errorDescription: "Accepted an unsigned file as a signed one")
-        } catch WalletRPCError.invalidTransferFile {}
-        do {
-            try WalletFile.write(fixture, signed: false, to: path)
-            throw CheckFailure(errorDescription: "Overwrote a payment file")
-        } catch WalletRPCError.invalidTransferFile {}
     }
 
     private static func wallet(_ rpc: WalletRPC, vault: Vault) async throws {

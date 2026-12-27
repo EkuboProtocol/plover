@@ -8,6 +8,6 @@ mkdir -p .build
 scratch=$(mktemp -d "$PWD/.build/interface-XXXXXXXX")
 trap 'find "$scratch" -depth -delete' EXIT
 scripts/compile-check.sh "$scratch" -D INTERFACE_CHECK \
-    Sources/Plover/*.swift Tests/InterfaceChecks.swift Tests/SlowNode.swift Tests/LockedCatchUp.swift \
-    Tests/WalletKitTests/PolyseedTests.swift Tests/WalletKitTests/CheckSupport.swift Tests/WalletKitTests/FakeChain.swift
+    Sources/Plover/*.swift Tests/InterfaceChecks.swift \
+    Tests/WalletKitTests/PolyseedTests.swift Tests/WalletKitTests/CheckSupport.swift
 "$scratch/check" "$@"

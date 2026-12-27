@@ -112,19 +112,17 @@ private final class Request: @unchecked Sendable {
     }
 }
 
-// Drafts cannot cross a wallet change, node change or lock/unlock boundary.
+// Drafts cannot cross a wallet change or node change boundary.
 private final class WalletGeneration: @unchecked Sendable {
-    private enum Phase { case unlocked, locking, locked, unlocking, switchingNode }
+    private enum Phase { case unlocked, switchingNode }
     private let lock = NSLock()
     private var token = UUID()
     private var phase = Phase.unlocked
-    private var watchWallet: String?
     private var replacement: String?
     private var access = Cancellation()
 
     var id: UUID { lock.withLock { token } }
     var unlockedID: UUID? { lock.withLock { phase == .unlocked ? token : nil } }
-    var selectedReplacement: String? { lock.withLock { replacement } }
     func rotate() { lock.withLock { token = UUID() } }
 
     // Called under lock. Revoke even in-flight and queued requests.
@@ -134,63 +132,33 @@ private final class WalletGeneration: @unchecked Sendable {
         token = UUID()
     }
 
-    func beginTransition(locking: Bool, watchWallet: String?) throws {
-        try lock.withLock {
-            guard (locking && phase == .unlocked) ||
-                    (!locking && phase == .locked && self.watchWallet == watchWallet) else {
-                throw WalletRPCError.backgroundLocked
-            }
-            self.watchWallet = watchWallet
-            revokeAccess()
-            phase = locking ? .locking : .unlocking
-        }
-    }
-
-    func finishTransition(locked: Bool) {
-        lock.withLock {
-            if !locked { watchWallet = nil }
-            phase = locked ? .locked : .unlocked
-        }
-    }
-
     func beginNodeSwitch(_ node: String, expected: UUID) throws {
         try lock.withLock {
-            guard phase == .unlocked, token == expected else { throw WalletRPCError.backgroundLocked }
+            guard phase == .unlocked, token == expected else { throw EngineError.route }
             revokeAccess()
             replacement = node
             phase = .switchingNode
         }
     }
 
+    func finishNodeSwitch() {
+        lock.withLock {
+            replacement = nil
+            phase = .unlocked
+        }
+    }
+
     func authorize(_ method: String, params: [String: Any]) throws -> Cancellation {
         try lock.withLock {
             if method == "set_daemon" {
-                guard phase == .switchingNode || (phase == .unlocking && watchWallet != nil),
+                guard phase == .switchingNode,
                       let replacement, params["address"] as? String == "http://" + replacement,
                       params["trusted"] as? Bool == false, params["ssl_support"] as? String == "disabled",
-                      params.count == 3 else { throw WalletRPCError.backgroundLocked }
+                      params.count == 3 else { throw EngineError.route }
                 return access
             }
-            switch phase {
-            case .unlocked:
-                guard method != "start_background_sync", method != "stop_background_sync" else {
-                    throw WalletRPCError.backgroundLocked
-                }
-            case .locking:
-                guard method == "start_background_sync" else { throw WalletRPCError.backgroundLocked }
-            case .locked:
-                let scanner = ["get_height", "auto_refresh", "refresh", "store", "stop_wallet", "close_wallet"]
-                guard scanner.contains(method) else { throw WalletRPCError.backgroundLocked }
-            case .switchingNode:
-                throw WalletRPCError.backgroundLocked
-            case .unlocking:
-                if let watchWallet {
-                    guard method == "open_wallet", params["filename"] as? String == watchWallet else {
-                        throw WalletRPCError.backgroundLocked
-                    }
-                } else {
-                    guard method == "stop_background_sync" else { throw WalletRPCError.backgroundLocked }
-                }
+            guard phase == .unlocked else {
+                throw EngineError.unavailable
             }
             return access
         }
@@ -217,17 +185,15 @@ public final class WalletRPC: Sendable {
     private let tls: WalletTLS
     private let queue = DispatchQueue(label: "wallet.local.rpc", qos: .userInitiated)
     private let session = Cancellation()
-    let signingAllowed: Bool
     private let generation = WalletGeneration()
     var sessionID: UUID { generation.id }
     var unlockedGeneration: UUID? { session.cancelled ? nil : generation.unlockedID }
 
-    public init(port: UInt16, username: String, password: String, tls: WalletTLS, signingAllowed: Bool = false) {
+    public init(port: UInt16, username: String, password: String, tls: WalletTLS) {
         self.port = port
         self.username = username
         self.password = password
         self.tls = tls
-        self.signingAllowed = signingAllowed
     }
 
     // Zero marks a pull attempt. Positive heights mark a batch response.
@@ -258,7 +224,7 @@ public final class WalletRPC: Sendable {
 
     public func invalidate() { session.cancel() }
 
-    // A queued pause must never run in a later (e.g. locked) generation.
+    // A queued pause must never run in a later generation.
     func pauseForSwitch(generation: UUID) async throws {
         let _: Empty = try await call("auto_refresh", ["enable": false, "period": 0],
                                       timeout: 360, expected: generation)
@@ -268,41 +234,20 @@ public final class WalletRPC: Sendable {
     func replaceTorNode(_ node: String, generation expected: UUID) async throws {
         guard Route.validOnion(node) else { throw EngineError.route }
         try generation.beginNodeSwitch(node, expected: expected)
-        try await applySelectedNode()
-        generation.finishTransition(locked: false)
+        try await applySelectedNode(node)
+        generation.finishNodeSwitch()
     }
 
     // Monero 0.18.5.5 keeps the launch-time --proxy across set_daemon
     // calls and rejects a separate per-daemon proxy when one is configured.
     // The engine sandbox still permits only that Tor SOCKS listener.
-    func applySelectedNode() async throws {
-        guard let node = generation.selectedReplacement else { return }
+    func applySelectedNode(_ node: String) async throws {
         try await perform("set_daemon", ["address": "http://" + node, "trusted": false, "ssl_support": "disabled"])
         heights.withLock { state in
             state.value = nil
             state.activity = nil
             state.awaiting = false
             state.partial = Data()
-        }
-    }
-
-    func transitionBackground(locking: Bool, watchWallet: String? = nil,
-                              operation: () async throws -> Void) async throws {
-        do {
-            try generation.beginTransition(locking: locking, watchWallet: watchWallet)
-            try await operation()
-            try Task.checkCancellation()
-            guard !session.cancelled else { throw CancellationError() }
-            generation.finishTransition(locked: locking)
-        } catch WalletRPCError.server(-22) where !locking {
-            // wallet2 verifies the password before recovering spend authority.
-            generation.finishTransition(locked: true)
-            throw WalletRPCError.server(-22)
-        } catch {
-            // Any other failure leaves the engine's state uncertain. The owner
-            // must shut down the engine and start a new session.
-            invalidate()
-            throw error
         }
     }
 
@@ -382,7 +327,6 @@ public final class WalletRPC: Sendable {
 public enum WalletRPCError: LocalizedError, Equatable, Sendable {
     case identity, connection, response, invalidName, invalidPassword, badSeed, keyMismatch
     case invalidAddress, invalidURI, invalidAmount, invalidDraft, relayUnknown
-    case offlineOnly, invalidTransferFile, fingerprintMismatch, backgroundLocked
     case server(Int)
 
     public var errorDescription: String? {
@@ -399,12 +343,6 @@ public enum WalletRPCError: LocalizedError, Equatable, Sendable {
         case .invalidAmount, .server(-20), .server(-46): return "Enter a positive amount with up to 12 decimal places."
         case .invalidDraft: return "This transaction is no longer available. Review a new transaction."
         case .relayUnknown: return "The network may have received this payment. Check your history before sending again."
-        case .offlineOnly: return "Open the wallet in Offline mode to sign a file."
-        case .backgroundLocked: return "Unlock the wallet to use this operation."
-        case .invalidTransferFile, .server(-39), .server(-40):
-            return "Check the file and wallet. Choose an encrypted Monero file for a single payment."
-        case .fingerprintMismatch: return "The file fingerprint does not match the offline signer."
-        case .server(-42): return "Couldn’t sign this transfer. Check the source wallet and file."
         case .server(-3): return "The node is busy. Try again shortly."
         case .server(-4), .server(-16): return "Couldn’t prepare the payment. Check synchronization, unlocked funds and the node."
         case .server(-5): return "Use an integrated address for payments that need a payment ID."

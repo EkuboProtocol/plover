@@ -46,8 +46,6 @@ enum TorSwitchTests {
             let view = try await wallet.viewKey()
             try await wallet.closeWallet()
             try await wallet.restoreKeys(name: "Watch", password: password, address: address, viewKey: view, height: 1)
-        } else {
-            try await wallet.setupBackgroundSync(name: "Disposable", directory: vault.folder(.stage), password: password)
         }
         let attempts = directory.appendingPathComponent("attempts")
         func checkEndpoint(_ expected: String) async throws {
@@ -78,22 +76,16 @@ enum TorSwitchTests {
         } catch EngineError.route { }
         try await checkEndpoint(choice.node)
         let stale = try await select()
-        try await wallet.startBackgroundSync(watchWallet: watchOnly ? "Watch" : nil)
-        do {
-            _ = try await engine.selectReplacement()
-            throw CheckFailure(errorDescription: "Probed from a locked wallet")
-        } catch EngineError.route { }
-        if watchOnly {
-            try await wallet.resumeWatchWallet(name: "Watch", password: password)
-        } else {
-            try await wallet.stopBackgroundSync(password: password)
+        try await wallet.closeWallet()
+        try await wallet.openWallet(name: watchOnly ? "Watch" : "Disposable", password: password)
+        if !watchOnly {
             let signature = try await wallet.sign(message: "after switch")
             try require(try await wallet.verify(message: "after switch", address: address, signature: signature),
                         "Wrong wallet signing authority after switching the node")
         }
         do {
             try await engine.switchTorNode(stale)
-            throw CheckFailure(errorDescription: "Choice survived lock and unlock")
+            throw CheckFailure(errorDescription: "Choice survived closing and reopening the wallet")
         } catch EngineError.route { }
         try await checkEndpoint(choice.node)
     }

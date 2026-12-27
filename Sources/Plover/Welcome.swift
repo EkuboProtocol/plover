@@ -3,8 +3,6 @@ import WalletKit
 
 struct Welcome: View {
     @EnvironmentObject var wallet: WalletModel
-    @ViewState private var startLocked = false
-    private var scanOnly: Bool { startLocked && wallet.syncWhenLocked && wallet.route != .offline }
 
     var body: some View {
         GeometryReader { geo in
@@ -31,7 +29,7 @@ struct Welcome: View {
                     }
                     Spacer()
                     VStack(alignment: .leading, spacing: 11) {
-                        Text(wallet.names.isEmpty ? "Welcome to Plover" : scanOnly ? "Sync while locked" : "Unlock wallet")
+                        Text(wallet.names.isEmpty ? "Welcome to Plover" : "Unlock wallet")
                             .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
                         if wallet.names.isEmpty {
                             Text("Create or restore a wallet offline.")
@@ -46,25 +44,14 @@ struct Welcome: View {
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
                             Field("Wallet") { walletPicker }
-                            if case .local = wallet.route {
-                                Label("Your node manages its own internet connection.", systemImage: "desktopcomputer")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            } else {
-                                Picker("Connection", selection: Binding(get: { wallet.route != .offline }, set: { sync in
-                                    wallet.toggleTor(sync)
-                                })) {
-                                    Text("Offline").tag(false)
-                                    Text("Sync over Tor").tag(true)
-                                }.pickerStyle(.segmented).labelsHidden()
-                            }
-                            if wallet.route != .offline && wallet.syncWhenLocked {
-                                Toggle("Start sync locked", isOn: $startLocked)
-                                    .help("Start a long scan without showing the wallet. Unlock later to see payments.")
-                            }
-                            UnlockForm(scanOnly: scanOnly)
+                            Picker("Connection", selection: Binding(get: { wallet.route != .offline }, set: { sync in
+                                wallet.toggleTor(sync)
+                            })) {
+                                Text("Offline").tag(false)
+                                Text("Sync over Tor").tag(true)
+                            }.pickerStyle(.segmented).labelsHidden()
+                            UnlockForm()
                                 .id(wallet.keychain)
-                                .onChange(of: wallet.keychain) { _, _ in startLocked = false }
-                                .onChange(of: wallet.route) { _, route in if route == .offline { startLocked = false } }
                         }.disabled(wallet.busy)
                         if !wallet.progress.isEmpty {
                             HStack(spacing: 10) {
@@ -132,68 +119,15 @@ struct Welcome: View {
     }
 }
 
-/// Only the view-only scanner remains active. Do not include wallet identifiers,
-/// account details, absolute scan heights or the configured node on this screen.
-struct LockedWallet: View {
-    @EnvironmentObject var wallet: WalletModel
-    var body: some View {
-        HStack(spacing: 0) {
-            Shore(compact: true).frame(width: 330).clipped()
-            VStack(alignment: .leading, spacing: 18) {
-                Brand()
-                Spacer(minLength: 0)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(wallet.hidingDuringTransition ? "Wallet hidden" : "Wallet locked")
-                        .font(.system(size: 32, weight: .semibold)).tracking(-0.9)
-                    Text(wallet.hidingDuringTransition
-                        ? "Your wallet details are hidden."
-                        : "Sync continues while your Mac is locked.")
-                        .font(.system(size: 15)).foregroundStyle(.secondary).lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label(wallet.hidingDuringTransition ? "Wallet sync" : "View-only sync",
-                              systemImage: "lock.shield").font(.headline)
-                        Spacer()
-                        Text(wallet.route.title).foregroundStyle(.secondary)
-                    }
-                    ScanStatus()
-                    if !wallet.progress.isEmpty || wallet.canCancelResume {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(wallet.progress).font(.callout).lineLimit(2)
-                            Spacer(minLength: 0)
-                            if wallet.canCancelResume {
-                                Button("Cancel unlock") { wallet.cancelResume() }
-                                    .controlSize(.small).fixedSize().keyboardShortcut(.cancelAction)
-                            }
-                        }.frame(minHeight: 20)
-                    }
-                }.card(16)
-                UnlockForm().disabled(wallet.busy)
-                Spacer(minLength: 0)
-                Button("Stop sync and close wallet") {
-                    wallet.lock()
-                }.buttonStyle(.link).help("Stop sync and close wallet (⇧⌘L)")
-            }
-            .frame(maxWidth: 430).padding(.horizontal, 42).padding(.vertical, 42)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-}
-
-/// The same single action opens a wallet from disk or resumes its scanner.
+/// Opens a wallet from disk using a password or saved Keychain credential.
 private struct UnlockForm: View {
     @EnvironmentObject private var wallet: WalletModel
     @ViewState private var password = ""
     @ViewState private var remember = false
     @ViewState private var usePassword = false
     @FocusState private var focus: Bool
-    var scanOnly = false
 
     private var keychain: Bool { wallet.credential != nil && !usePassword }
-    private var locked: Bool { wallet.screen == .locked }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -201,14 +135,13 @@ private struct UnlockForm: View {
                 SecureField("Wallet password", text: $password).entry().focused($focus)
                     .onSubmit(unlock).onAppear { focus = !wallet.busy }
                     .onChange(of: wallet.busy) { _, busy in focus = !busy }
-                if wallet.credential == nil && !locked {
+                if wallet.credential == nil {
                     Toggle("Save password in this Mac’s Keychain", isOn: $remember)
                         .help("Requires Mac authentication to unlock. Keep your offline backup.")
                 }
             }
             Button(action: unlock) {
-                Label(scanOnly ? "Start sync" : "Unlock",
-                      systemImage: keychain ? "key.fill" : scanOnly ? "lock.shield" : "lock.open")
+                Label("Unlock", systemImage: keychain ? "key.fill" : "lock.open")
             }.buttonStyle(ActionStyle(wide: true)).disabled(!keychain && password.isEmpty)
                 .keyboardShortcut(.defaultAction)
             if wallet.credential == .saved {
@@ -224,13 +157,11 @@ private struct UnlockForm: View {
     }
 
     private func unlock() {
-        guard !wallet.busy, wallet.screen == .welcome || locked else { return }
+        guard !wallet.busy, wallet.screen == .welcome else { return }
         if keychain {
-            if locked { wallet.resumeFromKeychain() }
-            else { wallet.unlockFromKeychain(startLocked: scanOnly) }
+            wallet.unlockFromKeychain()
         } else if !password.isEmpty {
-            if locked { wallet.resume(password: password) }
-            else { wallet.open(wallet.name, password: password, remember: remember && wallet.credential == nil, startLocked: scanOnly) }
+            wallet.open(wallet.name, password: password, remember: remember && wallet.credential == nil)
         }
         password = ""
     }
@@ -243,17 +174,12 @@ struct NetworkSettings: View {
     @ViewState private var chain = Chain.main
     @ViewState private var automatic = true
     @ViewState private var endpoint = ""
-    @ViewState private var port = ""
     private var active: Bool { wallet.showingDashboard }
     private var switchingNode: Bool {
         active && chain == wallet.chain && method == 0 && automatic && wallet.connectedOnion != nil
     }
     private var valid: Bool {
-        switch method {
-        case 0: return automatic || Route.validOnion(endpoint)
-        case 1: return UInt16(port).map { $0 > 0 } ?? false
-        default: return true
-        }
+        method == 0 ? (automatic || Route.validOnion(endpoint)) : true
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -261,14 +187,12 @@ struct NetworkSettings: View {
             Picker("Network", selection: Binding(get: { chain }, set: { new in
                 chain = new
                 endpoint = new.preferredOnion
-                port = String(new.localPort)
             })) {
                 ForEach(Chain.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
             Picker("Route", selection: $method) {
                 Text("Tor").tag(0)
-                Text("Local node").tag(1)
-                Text("Offline").tag(2)
+                Text("Offline").tag(1)
             }.pickerStyle(.segmented)
             if method == 0 {
                 Picker("Node", selection: $automatic) {
@@ -293,9 +217,6 @@ struct NetworkSettings: View {
                 }
                 Text("Nodes can see when you connect and which blocks you request.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if method == 1 {
-                Field("Port on 127.0.0.1") { TextField("Port", text: $port).entry() }
-                Text("Use a Monero node running on this Mac. It manages its own network connections.").foregroundStyle(.secondary)
             } else {
                 Text("No network access. Balances may be out of date.").foregroundStyle(.secondary)
             }
@@ -308,9 +229,8 @@ struct NetworkSettings: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(switchingNode ? "Switch node" : active ? "Close and apply" : "Apply") {
-                    guard wallet.screen != .locked else { return }
                     let tor: Route = automatic ? .automaticTor : .tor(endpoint)
-                    let next: Route = method == 0 ? tor : (method == 1 ? .local(UInt16(port) ?? 0) : .offline)
+                    let next: Route = method == 0 ? tor : .offline
                     wallet.applyConnection(chain: chain, route: next)
                     dismiss()
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!valid)
@@ -319,12 +239,10 @@ struct NetworkSettings: View {
             .onAppear {
                 chain = wallet.chain
                 endpoint = chain.preferredOnion
-                port = String(chain.localPort)
                 switch wallet.route {
                 case .automaticTor: endpoint = wallet.connectedOnion ?? chain.preferredOnion
                 case .tor(let node): automatic = false; endpoint = node
-                case .local(let p): method = 1; port = String(p)
-                case .offline: method = 2
+                case .offline: method = 1
                 }
             }
     }

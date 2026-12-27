@@ -1,6 +1,6 @@
 # Stage a macOS alpha
 
-Only run [macOS alpha](../.github/workflows/release.yml) from reviewed code on `main` in the private `moodysalem/plover` repository. The release job requires the `macos-release` environment. Its deployment branch policy must allow only the branch `main`, with no tag rules. Review every workflow change before merging. Anyone able to change code on that branch can potentially use the signing credentials. Restrict repository write access accordingly.
+Only run [macOS alpha](../.github/workflows/release.yml) from reviewed code on `main` in the private `EkuboProtocol/plover` repository. The release job requires the `macos-release` environment. Its deployment branch policy must allow only the branch `main`, with no tag rules. Review every workflow change before merging. Anyone able to change code on that branch can potentially use the signing credentials. Restrict repository write access accordingly.
 
 Store the following values in that environment only. Never commit passwords, private keys, archives or API key material.
 

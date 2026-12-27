@@ -40,14 +40,12 @@ struct PloverApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
                     if wallet.showingDashboard { wallet.navigate(to: .settings) }
-                    else if wallet.screen != .locked { wallet.networkSheet = true }
-                }.keyboardShortcut(",").disabled((wallet.busy && !wallet.changingNode) || wallet.screen == .backup || wallet.screen == .locked)
+                    else { wallet.networkSheet = true }
+                }.keyboardShortcut(",").disabled((wallet.busy && !wallet.changingNode) || wallet.screen == .backup)
             }
             CommandMenu("Wallet") {
-                Button("Lock Wallet") { wallet.lockForPrivacy() }
-                    .keyboardShortcut("l").disabled(wallet.screen == .locked && !wallet.canCancelResume)
-                Button("Stop Sync and Close Wallet") { wallet.lock() }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Lock Wallet") { wallet.lock() }
+                    .keyboardShortcut("l").disabled(!wallet.hasSession && wallet.screen == .welcome)
                 Divider()
                 Button(wallet.showingDashboard && wallet.hidden ? "Show Amounts" : "Hide Amounts") { wallet.hidden.toggle() }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
@@ -102,12 +100,8 @@ struct PloverApp: App {
     @objc func lockNow() {
         activity = ProcessInfo.processInfo.systemUptime
         guard let wallet else { return }
-        if wallet.screen == .locked {
-            // A later sleep or idle event must never complete a pending unlock.
-            NotificationCenter.default.post(name: Self.clearUnlockEntry, object: nil)
-            if wallet.resuming { wallet.lockForPrivacy() }
-        } else if wallet.hasSession || wallet.screen != .welcome {
-            wallet.lockForPrivacy()
+        if wallet.hasSession || wallet.screen != .welcome {
+            wallet.lock()
         } else {
             wallet.sessionID = UUID()
         }
@@ -148,7 +142,6 @@ struct RootView: View {
                 case .create, .recover: Setup()
                 case .backup: Backup()
                 case .wallet: Dashboard()
-                case .locked: LockedWallet()
                 }
             }
             .id(wallet.sessionID)
@@ -158,20 +151,17 @@ struct RootView: View {
             .disableWritingTools()
             .tint(.ember)
             .ignoresSafeArea()
-            if wallet.screen != .locked, let notice = wallet.notice {
+            if let notice = wallet.notice {
                 Text(notice).fontWeight(.medium).padding(.horizontal, 18).padding(.vertical, 10)
                     .background(.regularMaterial, in: Capsule()).shadow(radius: 8, y: 4)
                     .padding(.bottom, 22).allowsHitTesting(false)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { wallet.screen != .locked && wallet.networkSheet },
-            set: { wallet.networkSheet = $0 && wallet.screen != .locked }
-        )) { NetworkSettings().environmentObject(wallet) }
+        .sheet(isPresented: $wallet.networkSheet) { NetworkSettings().environmentObject(wallet) }
         .alert("Plover", isPresented: Binding(get: { wallet.failure != nil }, set: { if !$0 { wallet.failure = nil } })) {
             Button("OK") { wallet.failure = nil }
         } message: {
-            Text(wallet.alertMessage)
+            Text(wallet.failure ?? "")
         }
     }
 }

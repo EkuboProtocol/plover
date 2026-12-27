@@ -27,8 +27,6 @@ struct Preferences: View {
                         Spacer(minLength: 8)
                         CopyButton(value: node).accessibilityLabel("Copy node address")
                     }
-                } else if case .local(let port) = wallet.route {
-                    Text("127.0.0.1:\(String(port))").font(.body.monospaced())
                 }
             }
             Section {
@@ -63,23 +61,14 @@ struct Preferences: View {
                         Text(n == 1 ? "1 minute" : "\(n) minutes").tag(n)
                     }
                 }
+                Toggle("Prevent idle sleep while catching up", isOn: $wallet.keepAwake)
+                    .help("Uses more battery. Plover lets the Mac sleep after ten minutes without progress.")
             } header: {
                 Text("Privacy")
             } footer: {
                 if wallet.idleMinutes == 0 && !wallet.watchOnly {
                     Text("Anyone using this wallet can sign payments until you lock your Mac or press ⌘L.")
                 }
-            }
-            Section {
-                Toggle("Keep syncing while locked", isOn: $wallet.syncWhenLocked)
-                Toggle("Prevent idle sleep while catching up", isOn: $wallet.keepAwake)
-                    .help("Uses more battery. Plover lets the Mac sleep after ten minutes without progress.")
-            } header: {
-                Text("Background sync")
-            } footer: {
-                if wallet.route == .offline { Text("Offline wallets close when locked.") }
-                else if !wallet.syncWhenLocked { Text("Locking closes the wallet and stops syncing.") }
-                else if !wallet.backgroundPrepared { Text("Reopen the wallet online to sync while locked.") }
             }
             Section {
                 HStack {

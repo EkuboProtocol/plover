@@ -26,6 +26,19 @@ public actor Backend {
 
     public func start(chain: Chain, route: Route, skippingOnion: String? = nil,
                       progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> WalletRPC {
+        try await start(chain: chain, route: route, loopbackPort: nil, skippingOnion: skippingOnion, progress: progress)
+    }
+
+    #if DEBUG
+    /// Debug/test-only seam for isolated fakechain regtest. Public Route has no local node option.
+    package func startLoopbackTest(chain: Chain = .main, port: UInt16) async throws -> WalletRPC {
+        guard port > 0 else { throw EngineError.route }
+        return try await start(chain: chain, route: .offline, loopbackPort: port, skippingOnion: nil, progress: { _ in })
+    }
+    #endif
+
+    private func start(chain: Chain, route: Route, loopbackPort: UInt16?, skippingOnion: String?,
+                       progress: @escaping @Sendable (Int) -> Void) async throws -> WalletRPC {
         guard !started, !closed else { throw EngineError.unavailable }
         started = true
         do {
@@ -39,30 +52,41 @@ public actor Backend {
                       (attr[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw EngineError.files }
                 try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             }
-            var proxy: UInt16?
-            var resolved = route
-            if route.usesTor {
-                if case .tor(let node) = route, !Route.validOnion(node) { throw EngineError.route }
-                let client = TorService(executable: binaries.appendingPathComponent("tor"),
-                                        dataDirectory: vault.root.appendingPathComponent("Tor"))
-                tor = client
-                let port = try await client.start(progress: progress)
-                proxy = port
-                if route == .automaticTor {
-                    let candidates = TorNodeSelection.candidates(chain, skipping: skippingOnion)
-                    let selection = try await TorNodeSelection.select(chain: chain, candidates: candidates) { node in
-                        try await TorStatusRequest.fetch(node: node, proxy: port)
-                    }
-                    resolved = .tor(selection.node)
-                    initialNodeHeight = selection.height
-                }
-                guard await client.isRunning, case .tor(let selected) = resolved else { throw EngineError.route }
-                selectedOnion = selected
-                torSession = (chain, port)
+            var resolvedDaemon: (arguments: [String], outgoing: UInt16?)?
+            var debugHeights = route != .offline
+            #if DEBUG
+            if let loopbackPort {
+                resolvedDaemon = (["--daemon-address", "http://127.0.0.1:\(loopbackPort)"], loopbackPort)
+                debugHeights = true
             }
-            try Task.checkCancellation()
-            guard !closed else { throw CancellationError() }
-            let daemon = try resolved.daemon(proxy: proxy)
+            #endif
+            if resolvedDaemon == nil {
+                var proxy: UInt16?
+                var resolved = route
+                if route.usesTor {
+                    if case .tor(let node) = route, !Route.validOnion(node) { throw EngineError.route }
+                    let client = TorService(executable: binaries.appendingPathComponent("tor"),
+                                            dataDirectory: vault.root.appendingPathComponent("Tor"))
+                    tor = client
+                    let port = try await client.start(progress: progress)
+                    proxy = port
+                    if route == .automaticTor {
+                        let candidates = TorNodeSelection.candidates(chain, skipping: skippingOnion)
+                        let selection = try await TorNodeSelection.select(chain: chain, candidates: candidates) { node in
+                            try await TorStatusRequest.fetch(node: node, proxy: port)
+                        }
+                        resolved = .tor(selection.node)
+                        initialNodeHeight = selection.height
+                    }
+                    guard await client.isRunning, case .tor(let selected) = resolved else { throw EngineError.route }
+                    selectedOnion = selected
+                    torSession = (chain, port)
+                }
+                try Task.checkCancellation()
+                guard !closed else { throw CancellationError() }
+                resolvedDaemon = try resolved.daemon(proxy: proxy)
+            }
+            guard let daemon = resolvedDaemon else { throw EngineError.route }
             let tls = try await WalletTLS.make(in: session)
             defer { tls.removeFiles() }
             try Task.checkCancellation()
@@ -89,8 +113,8 @@ public actor Backend {
                                  "--max-concurrency", String(min(8, ProcessInfo.processInfo.activeProcessorCount)),
                                  "--shared-ringdb-dir", ringDB.path] + tls.rpcArguments
                 + daemon.arguments + (chain == .stage ? ["--stagenet"] : [])
-                + (route == .offline ? [] : ["--log-level", "wallet.wallet2:DEBUG"])
-            let client = WalletRPC(port: port, username: "plover", password: password, tls: tls, signingAllowed: route == .offline)
+                + (debugHeights ? ["--log-level", "wallet.wallet2:DEBUG"] : [])
+            let client = WalletRPC(port: port, username: "plover", password: password, tls: tls)
             let heights = Pipe()
             heights.fileHandleForReading.readabilityHandler = { [weak client] handle in
                 let chunk = handle.availableData
