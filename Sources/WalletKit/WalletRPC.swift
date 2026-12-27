@@ -309,27 +309,40 @@ private final class WalletGeneration: @unchecked Sendable {
     private enum Phase { case unlocked, switchingNode }
     private let lock = NSLock()
     private var token = UUID()
+    private var epoch: UInt64 = 0
     private var phase = Phase.unlocked
     private var replacement: String?
     private var access = Cancellation()
 
     var id: UUID { lock.withLock { token } }
+    var currentEpoch: UInt64 { lock.withLock { epoch } }
     var unlockedID: UUID? { lock.withLock { phase == .unlocked ? token : nil } }
-    func rotate() { lock.withLock { token = UUID() } }
+    var unlockedEpoch: UInt64? { lock.withLock { phase == .unlocked ? epoch : nil } }
+    @discardableResult
+    func rotate() -> UInt64 {
+        lock.withLock {
+            token = UUID()
+            epoch &+= 1
+            return epoch
+        }
+    }
 
     // Called under lock. Revoke even in-flight and queued requests.
     private func revokeAccess() {
         access.cancel()
         access = Cancellation()
         token = UUID()
+        epoch &+= 1
     }
 
-    func beginNodeSwitch(_ node: String, expected: UUID) throws {
+    @discardableResult
+    func beginNodeSwitch(_ node: String, expected: UUID) throws -> UInt64 {
         try lock.withLock {
             guard phase == .unlocked, token == expected else { throw EngineError.route }
             revokeAccess()
             replacement = node
             phase = .switchingNode
+            return epoch
         }
     }
 
@@ -390,17 +403,56 @@ public final class WalletRPC: Sendable {
         self.tls = tls
     }
 
+    private var unlockedEpoch: UInt64? { session.cancelled ? nil : generation.unlockedEpoch }
+
     // Zero marks a pull attempt. Positive heights mark a batch response.
     // These are display hints only, never evidence that a scan completed.
-    private let heights = OSAllocatedUnfairLock(initialState: (
-        value: UInt64?.none, partial: Data(), activity: TimeInterval?.none, awaiting: false
-    ))
-    public var reportedNodeHeight: UInt64? { heights.withLock { $0.value } }
-    public var lastBatchActivity: TimeInterval? { heights.withLock { $0.activity } }
-    public var awaitingBatch: Bool { heights.withLock { $0.awaiting } }
+    private struct HeightState: Sendable {
+        var value: UInt64?
+        var partial = Data()
+        var activity: TimeInterval?
+        var awaiting = false
+        var epoch: UInt64 = 0
+        var closed = false
+    }
+    private let heights = OSAllocatedUnfairLock(initialState: HeightState())
+
+    private func resetHeights(for epoch: UInt64, closing: Bool = false) {
+        heights.withLock { state in
+            if closing { state.closed = true }
+            guard closing || epoch >= state.epoch else { return }
+            if epoch > state.epoch { state.epoch = epoch }
+            state.value = nil
+            state.activity = nil
+            state.awaiting = false
+            state.partial.removeAll(keepingCapacity: true)
+        }
+    }
+
+    public var reportedNodeHeight: UInt64? {
+        guard let current = unlockedEpoch else { return nil }
+        return heights.withLock { !$0.closed && $0.epoch == current ? $0.value : nil }
+    }
+    public var lastBatchActivity: TimeInterval? {
+        guard let current = unlockedEpoch else { return nil }
+        return heights.withLock { !$0.closed && $0.epoch == current ? $0.activity : nil }
+    }
+    public var awaitingBatch: Bool {
+        guard let current = unlockedEpoch else { return false }
+        return heights.withLock { !$0.closed && $0.epoch == current ? $0.awaiting : false }
+    }
 
     func receiveHeights(_ chunk: Data) {
+        guard let current = unlockedEpoch else { return }
         heights.withLock { state in
+            guard !state.closed, current >= state.epoch else { return }
+            if current > state.epoch {
+                state.epoch = current
+                state.value = nil
+                state.activity = nil
+                state.awaiting = false
+                state.partial.removeAll(keepingCapacity: true)
+            }
             for byte in chunk {
                 if byte == 10 {
                     if state.partial.count <= 9, state.partial.allSatisfy({ (48...57).contains($0) }),
@@ -416,7 +468,10 @@ public final class WalletRPC: Sendable {
         }
     }
 
-    public func invalidate() { session.cancel() }
+    public func invalidate() {
+        session.cancel()
+        resetHeights(for: generation.currentEpoch, closing: true)
+    }
 
     // A queued pause must never run in a later generation.
     func pauseForSwitch(generation: UUID) async throws {
@@ -427,7 +482,8 @@ public final class WalletRPC: Sendable {
 
     func replaceTorNode(_ node: String, generation expected: UUID) async throws {
         guard Route.validOnion(node) else { throw EngineError.route }
-        try generation.beginNodeSwitch(node, expected: expected)
+        let nextEpoch = try generation.beginNodeSwitch(node, expected: expected)
+        resetHeights(for: nextEpoch)
         try await applySelectedNode(node)
         generation.finishNodeSwitch()
     }
@@ -437,12 +493,7 @@ public final class WalletRPC: Sendable {
     // The engine sandbox still permits only that Tor SOCKS listener.
     func applySelectedNode(_ node: String) async throws {
         try await perform("set_daemon", ["address": "http://" + node, "trusted": false, "ssl_support": "disabled"])
-        heights.withLock { state in
-            state.value = nil
-            state.activity = nil
-            state.awaiting = false
-            state.partial = Data()
-        }
+        resetHeights(for: generation.currentEpoch)
     }
 
     private func post(_ body: Data, access: Cancellation, timeout: Int, rotate: Bool, expected: UUID?) async throws -> Data {
@@ -454,7 +505,10 @@ public final class WalletRPC: Sendable {
                     if let expected, expected != sessionID {
                         return continuation.resume(throwing: WalletRPCError.invalidDraft)
                     }
-                    if rotate { generation.rotate() }
+                    if rotate {
+                        let nextEpoch = generation.rotate()
+                        resetHeights(for: nextEpoch)
+                    }
                     let success = body.withUnsafeBytes { bytes in
                         wallet_transport_post(
                             port, username, password, tls.pin, tls.certificate,

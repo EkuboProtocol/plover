@@ -54,6 +54,23 @@ import WalletKit
                 }
                 guard await item.kind() == nil else { throw Failure.wrongItem }
             }
+            // Uncommitted rollback must remove a generated item even when
+            // executed from a cancelled task, without touching a saved item.
+            try await item.remember(generated, kind: .generated)
+            guard await item.kind() == .generated else { throw Failure.wrongItem }
+            let rollback = Task {
+                try? await Task.sleep(for: .seconds(10))
+                guard Task.isCancelled else { throw Failure.unexpectedAccess }
+                _ = item.deleteUncommitted(kind: .generated)
+            }
+            rollback.cancel()
+            try await rollback.value
+            guard await item.kind() == nil else { throw Failure.wrongItem }
+            try await item.remember(sample, kind: .saved)
+            _ = item.deleteUncommitted(kind: .generated)
+            guard await item.kind() == .saved else { throw Failure.wrongItem }
+            try await item.forget(kind: .saved)
+            guard await item.kind() == nil else { throw Failure.wrongItem }
             print("OK   Saved and generated Keychain passwords, collisions, cancellation and isolation (simulated authentication)")
         } catch {
             try? await item.forget()

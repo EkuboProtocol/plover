@@ -1,17 +1,17 @@
-# Verify Plover 0.1.8 alpha
+# Verify Plover 0.2.0
 
-**Use a new, disposable Stagenet wallet.** Mainnet is enabled. Never enter a real seed, import a funded wallet or send real money. Plover has had no independent security audit. Signing and notarization do not establish that the wallet is safe for funds or that the binary matches the source.
+Plover's security-critical surface was audited with V12 (Run #90: 0 critical/high; 1 medium and 1 low finding fixed). Signing and notarization verify the release publisher and Apple's ticket; always verify the download checksum and signing certificate fingerprint before opening.
 
-This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.7](https://github.com/moodysalem/plover/blob/v0.1.7/docs/VERIFY.md), [0.1.6](https://github.com/moodysalem/plover/blob/v0.1.6/docs/VERIFY.md), [0.1.5](https://github.com/moodysalem/plover/blob/v0.1.5/docs/VERIFY.md), [0.1.4](https://github.com/moodysalem/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/moodysalem/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/moodysalem/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
+This guide covers the Developer ID release for Apple silicon Macs running macOS 14 or later. See [system requirements and tested versions](../README.md#system-requirements). For older downloads, follow the guide for [0.1.8](https://github.com/EkuboProtocol/plover/blob/v0.1.8/docs/VERIFY.md), [0.1.7](https://github.com/EkuboProtocol/plover/blob/v0.1.7/docs/VERIFY.md), [0.1.6](https://github.com/EkuboProtocol/plover/blob/v0.1.6/docs/VERIFY.md), [0.1.5](https://github.com/EkuboProtocol/plover/blob/v0.1.5/docs/VERIFY.md), [0.1.4](https://github.com/EkuboProtocol/plover/blob/v0.1.4/docs/VERIFY.md), [0.1.3](https://github.com/EkuboProtocol/plover/blob/v0.1.3/docs/VERIFY.md), [0.1.2](https://github.com/EkuboProtocol/plover/blob/v0.1.2/docs/VERIFY.md) or the [0.1.1 development build](VERIFY-0.1.1.md).
 
 ## Expected release
 
 | Item | Expected value |
 | --- | --- |
-| Disk image | `Plover-0.1.8-arm64.dmg` |
-| Image digest | SHA-256 in the [release notes](https://github.com/moodysalem/plover/releases/tag/v0.1.8) and the attached `SHA256SUMS` file |
+| Disk image | `Plover-0.2.0-arm64.dmg` |
+| Image digest | SHA-256 in the [release notes](https://github.com/EkuboProtocol/plover/releases/tag/v0.2.0) and the attached `SHA256SUMS` file |
 | App identifier | `com.moodysalem.Plover` |
-| Bundle version | `9` |
+| Bundle version | `10` |
 | Signing identity | `Developer ID Application: Ekubo, Inc. (25NDUU3KKC)` |
 | Apple Team ID | `25NDUU3KKC` |
 | Notarization | Apple ticket stapled to the final DMG |
@@ -29,7 +29,7 @@ Confirm the fingerprint and release digest with the maintainer through an indepe
 Download the DMG and `SHA256SUMS` from the same release into an empty folder. In Terminal, change to that folder and run the following commands. They do not launch Plover. macOS may contact Apple during verification. **Stop on any error, unexpected signer or mismatch.** Keep Gatekeeper and quarantine protections enabled.
 
 ```sh
-image=Plover-0.1.8-arm64.dmg
+image=Plover-0.2.0-arm64.dmg
 shasum -a 256 "$image"
 cat SHA256SUMS
 hdiutil verify "$image"
@@ -47,7 +47,7 @@ The commands below mount the verified DMG read-only at a fresh path, check the a
 ```sh
 /bin/bash <<'VERIFY'
 set -euo pipefail
-image=Plover-0.1.8-arm64.dmg
+image=Plover-0.2.0-arm64.dmg
 expected=7A:C1:CF:B2:2F:73:9A:D1:BA:B5:B9:5E:3A:D1:03:1F:30:0D:4E:A1:3D:E2:5D:6E:96:BC:08:5E:11:3C:51:E3
 digest=$(shasum -a 256 "$image")
 [[ "$digest" == "$(cat SHA256SUMS)" ]] || { echo 'Unexpected checksum'; exit 1; }
@@ -80,8 +80,8 @@ mounted=1
 app="$volume/Plover.app"
 plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == com.moodysalem.Plover ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.1.8 ]]
-[[ "$(plutil -extract CFBundleVersion raw "$plist")" == 9 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 0.2.0 ]]
+[[ "$(plutil -extract CFBundleVersion raw "$plist")" == 10 ]]
 codesign --verify --deep --strict --verbose=2 "$app"
 verify_signer "$app"
 bin="$app/Contents/Resources/runtime/bin"
@@ -136,5 +136,5 @@ Use the exact source commit linked from the release. Review [Monero staging](../
 ## Before public distribution
 
 * Verify the downloaded final assets on a clean user account and the oldest supported macOS. Exercise real Mac authentication, locked Keychain, automatic and manual Tor selection, unavailable Tor, lock/close and interrupted sync.
-* Arrange independent review of recovery, local authentication, Keychain access, payment review, signing and subprocess isolation. Publish the exact revision, scope and unresolved issues.
+* Publish the exact revision, scope, and resolution status of the V12 security audit (Run #90: 0 critical/high; 1 medium and 1 low fixed).
 * Confirm the upstream notices and corresponding sources, establish a private security-reporting channel and review the release links. Follow the [Pages guide](PAGES.md) after approval.

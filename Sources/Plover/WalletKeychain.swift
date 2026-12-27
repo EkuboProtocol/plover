@@ -72,8 +72,11 @@ struct WalletKeychain: Sendable, Hashable {
             item[kSecValueData as String] = bytes
             // macOS can write to a default keychain excluded from its search
             // list. Do not publish a wallet that we cannot find a password for.
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess,
-                  status(kind) == errSecSuccess else { throw Failure.unavailable }
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw Failure.unavailable }
+            guard status(kind) == errSecSuccess else {
+                _ = SecItemDelete(query(kind) as CFDictionary)
+                throw Failure.unavailable
+            }
         }
     }
 
@@ -100,5 +103,14 @@ struct WalletKeychain: Sendable, Hashable {
         try Task.checkCancellation()
         let status = SecItemDelete(query(kind) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unavailable }
+    }
+
+    // Rollback helper for uncommitted enrollment items. Never bail out on
+    // Task cancellation so a cancelled enrollment cannot orphan a credential.
+    @discardableResult
+    func deleteUncommitted(kind: Kind = .generated) -> OSStatus {
+        Self.insertion.withLock {
+            SecItemDelete(query(kind) as CFDictionary)
+        }
     }
 }

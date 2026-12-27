@@ -71,7 +71,7 @@ struct Welcome: View {
                     Spacer()
                     HStack(spacing: 7) {
                         Image(systemName: "lock")
-                        Text(wallet.chain == .stage ? "Alpha · Stagenet uses test funds." : "Alpha · Avoid real funds or recovery phrases.")
+                        Text(wallet.chain == .stage ? "Stagenet uses test funds." : "Keys stay encrypted on this Mac.")
                     }.font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 410).padding(.horizontal, 42).padding(.vertical, 34)
@@ -223,7 +223,7 @@ struct NetworkSettings: View {
             if chain == .stage {
                 Text("Stagenet coins have no monetary value.").foregroundStyle(.secondary)
             } else {
-                Text("Mainnet uses real money. This alpha is unaudited. Use a disposable wallet.").foregroundStyle(.orange)
+                Text("Mainnet uses real funds.").foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()

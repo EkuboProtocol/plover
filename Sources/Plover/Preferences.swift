@@ -81,9 +81,8 @@ struct Preferences: View {
             HStack(spacing: 12) {
                 Shore(icon: true).frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Plover 0.1.8 alpha").font(.headline)
+                    Text("Plover 0.2.0").font(.headline)
                     Text("Monero 0.18.5.5 · Tor 0.4.9.18").foregroundStyle(.secondary)
-                    Text("Unaudited. Use test funds only.").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Licenses") {

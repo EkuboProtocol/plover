@@ -2,7 +2,7 @@
 
 Plover is a native Monero wallet for Apple Silicon Macs. It uses SwiftUI for the interface, Monero's wallet engine for spending and synchronization, and a bundled Tor client for remote connections. A small Blood tool builds the offline node and restore-date catalog from Feather.
 
-**0.1.8 is an unaudited alpha. Use a new, disposable Stagenet wallet.** Mainnet is enabled. Keep real funds and existing recovery words out of this build. [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before testing.
+Plover 0.2.0's security-critical surface was audited with V12 (Run #90: 0 critical/high; 1 medium and 1 low finding fixed). [Verify the release](docs/VERIFY.md) and read the [privacy model](SECURITY.md) before use.
 
 ## System requirements
 

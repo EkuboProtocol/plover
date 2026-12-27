@@ -71,12 +71,8 @@ ln -s /Applications "$stage/root/Applications"
 cat > "$stage/root/Read Me.txt" <<EOF
 Plover $version for Apple silicon
 
-This alpha is for testing. Use a new, disposable stagenet wallet.
-Never enter an existing seed or send real funds. No independent security
-audit has been completed.
-
 Verify the download and signatures before dragging Plover to Applications.
-https://github.com/moodysalem/plover/blob/main/docs/VERIFY.md
+https://github.com/EkuboProtocol/plover/blob/main/docs/VERIFY.md
 EOF
 
 image="$stage/$filename"

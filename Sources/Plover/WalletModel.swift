@@ -313,14 +313,21 @@ enum Enrollment {
                     // Publish the encrypted files only after the local credential exists.
                     // Use the destination identity, never the staging directory.
                     let item = WalletKeychain(vault: vault, chain: chain, name: wallet)
-                    if supplied == nil { try await item.remember(password, kind: .generated) }
+                    var generatedStored = false
+                    var adopted = false
                     do {
+                        if supplied == nil {
+                            try await item.remember(password, kind: .generated)
+                            generatedStored = true
+                        }
                         try Task.checkCancellation()
                         try vault.adopt(wallet, chain: chain, from: scope)
+                        adopted = true
                     } catch {
-                        if supplied == nil {
-                            // The enrolment task may already be cancelled.
-                            await Task { try? await item.forget(kind: .generated) }.value
+                        if generatedStored && !adopted {
+                            // The enrollment task may already be cancelled.
+                            // Run rollback detached without checking cancellation.
+                            await Task.detached { _ = item.deleteUncommitted(kind: .generated) }.value
                         }
                         throw error
                     }
@@ -623,9 +630,9 @@ enum Enrollment {
                             // blocking refresh can monopolize its RPC thread
                             // for the entire restore on a slow connection.
                             let quiet = unchangedSince.duration(to: .now)
-                            let head = rpc.reportedNodeHeight ?? initialNodeHeight
                             if quiet >= .seconds(360) { throw WalletRPCError.connection }
-                            if quiet >= .seconds(14), !rpc.awaitingBatch, (head ?? next) <= next { break }
+                            // Never let an untrusted reported height block the quiet exit.
+                            if quiet >= .seconds(14), !rpc.awaitingBatch { break }
                             continue
                         }
                         unchangedSince = .now

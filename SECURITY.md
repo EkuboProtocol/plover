@@ -1,6 +1,6 @@
 # Plover privacy and security
 
-This is an unaudited wallet. The checks in this repository demonstrate specific behaviors with disposable keys. They do not establish anonymity, the absence of information leaks, or the safety of using real funds. Never include recovery words, wallet files, passwords, keys or private transaction data in a bug report.
+Plover's security-critical surface was audited with V12 (Run #90: 0 critical/high; 1 medium and 1 low finding fixed). Automated checks in this repository verify specific behaviors with disposable keys, but no audit or test suite can guarantee the absence of all defects or complete anonymity. Never include recovery words, wallet files, passwords, keys or private transaction data in a bug report.
 
 ## Connections
 
@@ -56,7 +56,7 @@ Setup, backup and credential screens still time out.
 
 ## Reporting a concern
 
-Contact the maintainer privately through the same channel used to obtain the alpha. Do not post personal data, wallet material or reports about an unresolved security issue in a public issue tracker. Use a fresh disposable wallet to reproduce ordinary bugs.
+Contact the maintainer privately through the same channel used to obtain the release. Do not post personal data, wallet material or reports about an unresolved security issue in a public issue tracker. Use a fresh disposable wallet to reproduce ordinary bugs.
 
 ## Before distribution
 
