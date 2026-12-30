@@ -1,1 +1,1 @@
-Package { name: "catalog", entry: "main" }
+Package { name: "catalog", toolchain: "0.0.28", entry: "main" }
