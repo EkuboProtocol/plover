@@ -110,7 +110,7 @@ The optional `scripts/check-interface.sh --tor` contacts Tor and a real mainnet 
 
 ### Blood and upstream sources
 
-[Blood](https://github.com/anomalyco/blood) 0.0.23 compiles the catalog generator. To regenerate the checked-in Swift data, use `scripts/update-catalog.sh` with Blood on PATH. The script checks the pinned [Feather revision](https://github.com/feather-wallet/feather/tree/91e7a9a1aa85ff82a9ac1ac7b12501c3e116779d), filters the snapshot to onion nodes, and reduces the restore-height tables to conservative checkpoints. Normal wallet operation does not run Blood or fetch lists from GitHub.
+[Blood](https://github.com/anomalyco/blood) 0.0.28 compiles the catalog generator. To regenerate the checked-in Swift data, use `scripts/update-catalog.sh` with Blood on PATH. The script checks the pinned [Feather revision](https://github.com/feather-wallet/feather/tree/91e7a9a1aa85ff82a9ac1ac7b12501c3e116779d), filters the snapshot to onion nodes, and reduces the restore-height tables to conservative checkpoints. Normal wallet operation does not run Blood or fetch lists from GitHub.
 
 * [Swift wallet engine and transport](Sources/WalletKit) implement a limited interface to [Monero wallet RPC](https://docs.getmonero.org/rpc-library/wallet-rpc/) in four consolidated files (`Backend.swift`, `WalletRPC.swift`, `Snapshot.swift`, `ScanProgress.swift`).
 * [SwiftUI application](Sources/Plover) owns presentation, session state and user confirmation.
